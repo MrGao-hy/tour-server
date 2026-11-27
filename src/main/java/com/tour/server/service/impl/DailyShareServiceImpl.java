@@ -1,0 +1,342 @@
+package com.tour.server.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.tour.server.common.BizException;
+import com.tour.server.common.ResultCode;
+import com.tour.server.dto.request.PageRequest;
+import com.tour.server.entity.DailyShare;
+import com.tour.server.entity.ShareFile;
+import com.tour.server.entity.UploadFile;
+import com.tour.server.entity.User;
+import com.tour.server.mapper.DailyShareMapper;
+import com.tour.server.mapper.ShareFileMapper;
+import com.tour.server.mapper.UploadFileMapper;
+import com.tour.server.mapper.UserMapper;
+import com.tour.server.service.DailyShareService;
+import com.tour.server.service.FileStorageService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class DailyShareServiceImpl implements DailyShareService {
+
+    private final DailyShareMapper shareMapper;
+    private final UploadFileMapper fileMapper;
+    private final ShareFileMapper shareFileMapper;
+    private final UserMapper userMapper;
+    private final FileStorageService storageService;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DailyShare publish(List<MultipartFile> files, String title, String content, String userId) {
+        if (files == null || files.isEmpty()) {
+            throw new BizException(ResultCode.PARAM_ERROR, "至少上传一个文件");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        String date = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE);
+        List<String> storedPaths = new ArrayList<>();
+        List<UploadFile> uploaded = new ArrayList<>();
+
+        try {
+            // 1. 文件先落盘并入库，拿到生成的文件 ID
+            for (MultipartFile f : files) {
+                if (f == null || f.isEmpty()) continue;
+                UploadFile uf = storageService.store(f, userId, "daily_share", date);
+                uf.setCreateTime(now);
+                uf.setUpdateTime(now);
+                uf.setSuccess(true);
+                uf.setMessage("上传成功");
+                fileMapper.insert(uf);
+                storedPaths.add(uf.getPath());
+                uploaded.add(uf);
+            }
+            if (uploaded.isEmpty()) {
+                throw new BizException(ResultCode.PARAM_ERROR, "上传文件不能为空");
+            }
+
+            // 2. 创建分享，封面取第一个文件
+            DailyShare share = new DailyShare();
+            share.setUserId(userId);
+            share.setTitle(title);
+            share.setContent(content);
+            share.setFileId(uploaded.get(0).getId());
+            share.setShareUrl(uploaded.get(0).getUrl());
+            share.setCreateTime(now);
+            share.setUpdateTime(now);
+            shareMapper.insert(share);
+
+            // 3. 写中间表：一个分享对应多个文件
+            int order = 1;
+            for (UploadFile uf : uploaded) {
+                ShareFile link = new ShareFile();
+                link.setShareId(share.getId());
+                link.setFileId(uf.getId());
+                link.setSortOrder(order++);
+                link.setCreateTime(now);
+                shareFileMapper.insert(link);
+            }
+
+            share.setFiles(uploaded);
+            share.setFileCount(uploaded.size());
+            share.setGroupId(share.getId());
+            share.setGroupName(title);
+            return share;
+        } catch (RuntimeException e) {
+            // 事务回滚数据库，但文件已写入磁盘，需补偿删除
+            storedPaths.forEach(storageService::delete);
+            throw e;
+        }
+    }
+
+    @Override
+    public IPage<DailyShare> listShares(PageRequest req) {
+        Page<DailyShare> page = pageOf(req);
+        LambdaQueryWrapper<DailyShare> q = new LambdaQueryWrapper<>();
+        if (req.getIn() != null) {
+            if (StringUtils.hasText(req.getIn().getUserId())) {
+                q.eq(DailyShare::getUserId, req.getIn().getUserId());
+            }
+            String title = StringUtils.hasText(req.getIn().getTitle())
+                    ? req.getIn().getTitle() : req.getIn().getShareTitle();
+            if (StringUtils.hasText(title)) {
+                q.like(DailyShare::getTitle, title);
+            }
+        }
+        q.orderByDesc(DailyShare::getCreateTime);
+        IPage<DailyShare> result = shareMapper.selectPage(page, q);
+        enrich(result.getRecords());
+        return result;
+    }
+
+    @Override
+    public IPage<DailyShare> listUserShares(String targetUserId, PageRequest req) {
+        Page<DailyShare> page = pageOf(req);
+        IPage<DailyShare> result = shareMapper.selectPage(page,
+                new LambdaQueryWrapper<DailyShare>()
+                        .eq(DailyShare::getUserId, targetUserId)
+                        .orderByDesc(DailyShare::getCreateTime));
+        enrich(result.getRecords());
+        return result;
+    }
+
+    @Override
+    public DailyShare getShare(String shareId) {
+        DailyShare share = shareMapper.selectById(shareId);
+        if (share == null) throw new BizException(ResultCode.NOT_FOUND, "分享不存在");
+        enrich(List.of(share));
+        return share;
+    }
+
+    @Override
+    public List<UploadFile> listShareFiles(String shareId) {
+        List<ShareFile> links = shareFileMapper.selectList(
+                new LambdaQueryWrapper<ShareFile>()
+                        .eq(ShareFile::getShareId, shareId)
+                        .orderByAsc(ShareFile::getSortOrder)
+                        .orderByAsc(ShareFile::getCreateTime));
+        if (links.isEmpty()) return List.of();
+        List<String> fileIds = links.stream().map(ShareFile::getFileId).toList();
+        Map<String, UploadFile> fileMap = fileMapper.selectBatchIds(fileIds).stream()
+                .collect(Collectors.toMap(UploadFile::getId, Function.identity(), (a, b) -> a));
+        List<UploadFile> result = new ArrayList<>();
+        for (ShareFile link : links) {
+            UploadFile f = fileMap.get(link.getFileId());
+            if (f != null) result.add(f);
+        }
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteFile(String fileId, String userId, boolean admin) {
+        UploadFile file = fileMapper.selectById(fileId);
+        if (file == null) throw new BizException(ResultCode.NOT_FOUND, "文件不存在");
+        checkOwner(file.getUserId(), userId, admin);
+
+        // 清理中间表；若删除的是封面，重新指定封面
+        List<ShareFile> links = shareFileMapper.selectList(
+                new LambdaQueryWrapper<ShareFile>().eq(ShareFile::getFileId, fileId));
+        for (ShareFile link : links) {
+            DailyShare share = shareMapper.selectById(link.getShareId());
+            shareFileMapper.deleteById(link.getId());
+            if (share != null && fileId.equals(share.getFileId())) {
+                List<ShareFile> rest = shareFileMapper.selectList(
+                        new LambdaQueryWrapper<ShareFile>()
+                                .eq(ShareFile::getShareId, link.getShareId())
+                                .orderByAsc(ShareFile::getSortOrder));
+                if (rest.isEmpty()) {
+                    share.setFileId(null);
+                    share.setShareUrl(null);
+                } else {
+                    UploadFile cover = fileMapper.selectById(rest.get(0).getFileId());
+                    share.setFileId(cover == null ? null : cover.getId());
+                    share.setShareUrl(cover == null ? null : cover.getUrl());
+                }
+                share.setUpdateTime(LocalDateTime.now());
+                shareMapper.updateById(share);
+            }
+        }
+
+        // 若该文件是头像，清空引用
+        User user = userMapper.selectById(file.getUserId());
+        if (user != null && fileId.equals(user.getAvatarFileId())) {
+            user.setAvatarFileId(null);
+            userMapper.updateById(user);
+        }
+
+        fileMapper.deleteById(fileId);
+        deleteFilesAfterCommit(file.getPath() == null ? List.of() : List.of(file.getPath()));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteGroup(String shareId, String userId, boolean admin) {
+        DailyShare share = shareMapper.selectById(shareId);
+        if (share == null) throw new BizException(ResultCode.NOT_FOUND, "分享不存在");
+        checkOwner(share.getUserId(), userId, admin);
+
+        List<ShareFile> links = shareFileMapper.selectList(
+                new LambdaQueryWrapper<ShareFile>().eq(ShareFile::getShareId, shareId));
+        List<String> fileIds = links.stream().map(ShareFile::getFileId).distinct().toList();
+        List<UploadFile> files = fileIds.isEmpty() ? List.of() : fileMapper.selectBatchIds(fileIds);
+
+        shareFileMapper.delete(new LambdaQueryWrapper<ShareFile>().eq(ShareFile::getShareId, shareId));
+        if (!fileIds.isEmpty()) fileMapper.deleteBatchIds(fileIds);
+        shareMapper.deleteById(shareId);
+
+        deleteFilesAfterCommit(files.stream().map(UploadFile::getPath).filter(StringUtils::hasText).toList());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public UploadFile uploadAvatar(MultipartFile file, String userId) {
+        UploadFile uf = storageService.store(file, userId, "avatar", null);
+        LocalDateTime now = LocalDateTime.now();
+        uf.setCreateTime(now);
+        uf.setUpdateTime(now);
+        uf.setSuccess(true);
+        uf.setMessage("上传成功");
+        fileMapper.insert(uf);
+
+        User user = userMapper.selectById(userId);
+        if (user != null) {
+            user.setAvatarFileId(uf.getId());
+            user.setUpdateTime(now);
+            userMapper.updateById(user);
+        }
+        return uf;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteUpload(String id, String userId, boolean admin) {
+        deleteFile(id, userId, admin);
+    }
+
+    /** 批量装配文件列表、发布人、头像，避免 N+1 查询 */
+    private void enrich(List<DailyShare> shares) {
+        if (shares == null || shares.isEmpty()) return;
+
+        List<String> shareIds = shares.stream().map(DailyShare::getId).toList();
+        List<ShareFile> links = shareFileMapper.selectList(
+                new LambdaQueryWrapper<ShareFile>()
+                        .in(ShareFile::getShareId, shareIds)
+                        .orderByAsc(ShareFile::getSortOrder)
+                        .orderByAsc(ShareFile::getCreateTime));
+        Map<String, List<String>> fileIdsByShare = links.stream().collect(Collectors.groupingBy(
+                ShareFile::getShareId,
+                Collectors.mapping(ShareFile::getFileId, Collectors.toList())));
+
+        Set<String> allFileIds = new HashSet<>();
+        fileIdsByShare.values().forEach(allFileIds::addAll);
+        shares.stream().map(DailyShare::getFileId).filter(StringUtils::hasText).forEach(allFileIds::add);
+
+        Map<String, UploadFile> fileMap = allFileIds.isEmpty() ? Map.of()
+                : fileMapper.selectBatchIds(allFileIds).stream()
+                    .collect(Collectors.toMap(UploadFile::getId, Function.identity(), (a, b) -> a));
+
+        List<String> userIds = shares.stream().map(DailyShare::getUserId).distinct().toList();
+        Map<String, User> userMap = userIds.isEmpty() ? Map.of()
+                : userMapper.selectBatchIds(userIds).stream()
+                    .collect(Collectors.toMap(User::getId, Function.identity(), (a, b) -> a));
+
+        List<String> avatarIds = userMap.values().stream()
+                .map(User::getAvatarFileId).filter(StringUtils::hasText).distinct().toList();
+        Map<String, UploadFile> avatarMap = avatarIds.isEmpty() ? Map.of()
+                : fileMapper.selectBatchIds(avatarIds).stream()
+                    .collect(Collectors.toMap(UploadFile::getId, Function.identity(), (a, b) -> a));
+
+        for (DailyShare share : shares) {
+            List<String> ids = fileIdsByShare.getOrDefault(share.getId(), List.of());
+            List<UploadFile> files = new ArrayList<>();
+            for (String fid : ids) {
+                UploadFile f = fileMap.get(fid);
+                if (f != null) files.add(f);
+            }
+            share.setFiles(files);
+            share.setFileCount(files.size());
+            // 兼容前端旧字段
+            share.setGroupId(share.getId());
+            share.setGroupName(share.getTitle());
+
+            User u = share.getUserId() == null ? null : userMap.get(share.getUserId());
+            if (u != null) {
+                share.setUserName(u.getUserName());
+                // 注意：Map.of() 不允许 null key，必须先判空
+                UploadFile av = StringUtils.hasText(u.getAvatarFileId())
+                        ? avatarMap.get(u.getAvatarFileId()) : null;
+                if (av != null) {
+                    User.ImageRef ref = new User.ImageRef();
+                    ref.setId(av.getId());
+                    ref.setUrl(av.getUrl());
+                    share.setAvatar(ref);
+                }
+            }
+        }
+    }
+
+    /** 事务提交成功后再删磁盘文件，避免回滚导致文件丢失但记录还在 */
+    private void deleteFilesAfterCommit(List<String> paths) {
+        if (paths == null || paths.isEmpty()) return;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    paths.forEach(storageService::delete);
+                }
+            });
+        } else {
+            paths.forEach(storageService::delete);
+        }
+    }
+
+    private Page<DailyShare> pageOf(PageRequest req) {
+        int current = req.getCurrent() == null || req.getCurrent() < 1 ? 1 : req.getCurrent();
+        int size = req.getSize() == null || req.getSize() < 1 ? 10 : req.getSize();
+        return new Page<>(current, size);
+    }
+
+    private void checkOwner(String ownerId, String userId, boolean admin) {
+        if (!admin && !Objects.equals(ownerId, userId)) {
+            throw new BizException(ResultCode.FORBIDDEN, "只能操作自己的内容");
+        }
+    }
+}

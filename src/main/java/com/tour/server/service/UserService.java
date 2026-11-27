@@ -1,0 +1,57 @@
+package com.tour.server.service;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.tour.server.dto.request.ChangePasswordRequest;
+import com.tour.server.dto.request.LoginRequest;
+import com.tour.server.dto.request.PageRequest;
+import com.tour.server.dto.request.RegisterRequest;
+import com.tour.server.dto.response.LoginResponse;
+import com.tour.server.entity.User;
+
+import java.util.List;
+import java.util.Map;
+
+public interface UserService {
+
+    /** 注册 */
+    void register(RegisterRequest req);
+
+    /** 登录，返回 token + salt */
+    LoginResponse login(LoginRequest req);
+
+    /** 生成图形验证码，返回 id 与 base64 图片 */
+    com.tour.server.dto.response.VerifyCodeResponse generateVerifyCode();
+
+    /** 校验验证码 */
+    boolean checkVerifyCode(String uuid, String code);
+
+    /** 修改密码 */
+    void changePassword(String userId, ChangePasswordRequest req);
+
+    /** 用户信息（含角色、头像） */
+    User getUserInfo(String userId);
+
+    /** 更新用户信息 */
+    void updateUserInfo(String userId, User user);
+
+    /** 分页用户列表 */
+    IPage<User> listUsers(PageRequest req);
+
+    /** 条件搜索 */
+    List<User> searchUsers(User query);
+
+    /** 设置用户角色（全量替换） */
+    void setUserRoles(String userId, List<Long> roleIds);
+
+    /** 设置是否允许登录（禁用后已签发 token 也会立即失效） */
+    void setLoginEnabled(String userId, Boolean enabled);
+
+    /** 当前登录用户 */
+    User currentUser();
+
+    /** 导出所有用户数据为 Excel(xls)，返回文件字节 */
+    byte[] exportUsersExcel();
+
+    /** 查询注册人数地域分布：不传查各省，传省查各市，传市查各县，传县查该县人数 */
+    List<Map<String, Object>> cityCount(String name);
+}

@@ -1,0 +1,192 @@
+package com.tour.server.controller;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.tour.server.common.Result;
+import com.tour.server.dto.request.*;
+import com.tour.server.dto.response.LoginResponse;
+import com.tour.server.dto.response.PageResponse;
+import com.tour.server.entity.Role;
+import com.tour.server.entity.UploadFile;
+import com.tour.server.entity.User;
+import com.tour.server.mapper.RoleMapper;
+import com.tour.server.security.LoginUser;
+import com.tour.server.service.DailyShareService;
+import com.tour.server.service.UserService;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequiredArgsConstructor
+public class UserController {
+
+    private final UserService userService;
+    private final DailyShareService dailyShareService;
+    private final RoleMapper roleMapper;
+
+    // ---------- 认证 ----------
+
+    /** 注册：POST /api/user/register */
+    @PostMapping("/user/register")
+    public Result<Void> register(@Valid @RequestBody RegisterRequest req) {
+        userService.register(req);
+        return Result.ok();
+    }
+
+    /** 登录：POST /api/user/login */
+    @PostMapping("/user/login")
+    public Result<LoginResponse> login(@Valid @RequestBody LoginRequest req) {
+        return Result.ok(userService.login(req));
+    }
+
+    /** 图形验证码：POST /api/user/login/verifyCode，返回 {id, image(base64)} */
+    @PostMapping("/user/login/verifyCode")
+    public Result<com.tour.server.dto.response.VerifyCodeResponse> verifyCode() {
+        return Result.ok(userService.generateVerifyCode());
+    }
+
+    /** 修改密码：POST /api/user/change/password */
+    @PostMapping("/user/change/password")
+    public Result<Void> changePassword(@Valid @RequestBody ChangePasswordRequest req) {
+        userService.changePassword(currentUserId(), req);
+        return Result.ok();
+    }
+
+    // ---------- 用户信息 ----------
+
+    /** 用户信息：POST /api/user/info */
+    @PostMapping("/user/info")
+    public Result<User> userInfo(@RequestBody(required = false) UserIdVo vo) {
+        String id = (vo != null && vo.getId() != null && !vo.getId().isBlank())
+                ? vo.getId() : currentUserId();
+        return Result.ok(userService.getUserInfo(id));
+    }
+
+    /** 更新用户信息：POST /api/user/editInfo */
+    @PostMapping("/user/editInfo")
+    public Result<Void> editInfo(@RequestBody User user) {
+        userService.updateUserInfo(currentUserId(), user);
+        return Result.ok();
+    }
+
+    /** 用户列表：POST /api/user/list （所有登录用户可查看） */
+    @PostMapping("/user/list")
+    public Result<PageResponse<User>> userList(@RequestBody PageRequest req) {
+        return Result.ok(PageResponse.of(userService.listUsers(req)));
+    }
+
+    /** 条件搜索：POST /api/user/search */
+    @PostMapping("/user/search")
+    public Result<List<User>> search(@RequestBody User query) {
+        return Result.ok(userService.searchUsers(query));
+    }
+
+    /** 导出用户数据 Excel：GET /api/user/export */
+    @GetMapping("/user/export")
+    public void exportUsers(HttpServletResponse response) throws IOException {
+        byte[] data = userService.exportUsersExcel();
+        String fileName = URLEncoder.encode("用户数据.xls", StandardCharsets.UTF_8);
+        response.setContentType("application/vnd.ms-excel;charset=UTF-8");
+        response.setCharacterEncoding("UTF-8");
+        response.setHeader("Content-Disposition", "attachment;filename=" + fileName);
+        response.setContentLength(data.length);
+        response.getOutputStream().write(data);
+        response.getOutputStream().flush();
+    }
+
+    /** 注册人数地域分布：GET /api/user/city/count?name= */
+    @GetMapping("/user/city/count")
+    public Result<List<Map<String, Object>>> cityCount(@RequestParam(required = false) String name) {
+        return Result.ok(userService.cityCount(name));
+    }
+
+    // ---------- 权限管理 ----------
+
+    /** 角色列表：GET /api/role/list */
+    @GetMapping("/role/list")
+    public Result<List<Role>> roleList() {
+        return Result.ok(roleMapper.selectList(null));
+    }
+
+    /** 设置用户角色：POST /api/userRole/set/limit */
+    @PostMapping("/userRole/set/limit")
+    @PreAuthorize("hasAnyAuthority('admin','manager')")
+    public Result<Void> setLimit(@RequestBody BindLimitRequest req) {
+        List<Long> roleIds = req.getRoleIds();
+        if ((roleIds == null || roleIds.isEmpty()) && req.getRoleId() != null) {
+            roleIds = List.of(Long.valueOf(req.getRoleId()));
+        }
+        userService.setUserRoles(req.getUserId(), roleIds);
+        return Result.ok();
+    }
+
+    /** 设置是否允许登录：POST /api/user/login/status */
+    @PostMapping("/user/login/status")
+    @PreAuthorize("hasAnyAuthority('admin','manager')")
+    public Result<Void> setLoginStatus(@RequestBody LoginStatusRequest req) {
+        userService.setLoginEnabled(req.getUserId(), req.getLoginEnabled());
+        return Result.ok();
+    }
+
+    // ---------- 文件 ----------
+
+    /** 上传头像：POST /api/user/upload/avatar */
+    @PostMapping("/user/upload/avatar")
+    public Result<UploadFile> uploadAvatar(@RequestParam("file") MultipartFile file) {
+        return Result.ok(dailyShareService.uploadAvatar(file, currentUserId()));
+    }
+
+    /** 删除文件：POST /api/file/delete */
+    @PostMapping("/file/delete")
+    public Result<Void> deleteFile(@RequestBody FileDeleteRequest req) {
+        boolean admin = currentLoginUser().isAdmin();
+        dailyShareService.deleteUpload(req.getId(), currentUserId(), admin);
+        return Result.ok();
+    }
+
+    private String currentUserId() {
+        return currentLoginUser().getUserId();
+    }
+
+    private LoginUser currentLoginUser() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof LoginUser lu) return lu;
+        return new LoginUser(); // SecurityConfig 已拦截未登录请求
+    }
+
+    // ---------- 内联 DTO ----------
+
+    @lombok.Data
+    public static class UserIdVo {
+        private String id;
+    }
+
+    @lombok.Data
+    public static class BindLimitRequest {
+        private String userId;
+        private String roleId;
+        private List<Long> roleIds;
+    }
+
+    @lombok.Data
+    public static class LoginStatusRequest {
+        private String userId;
+        private Boolean loginEnabled;
+    }
+
+    @lombok.Data
+    public static class FileDeleteRequest {
+        private String id;
+        private String url;
+    }
+}

@@ -1,0 +1,380 @@
+package com.tour.server.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.tour.server.common.BizException;
+import com.tour.server.common.ResultCode;
+import com.tour.server.dto.request.*;
+import com.tour.server.dto.response.LoginResponse;
+import com.tour.server.entity.Role;
+import com.tour.server.entity.User;
+import com.tour.server.entity.UserRole;
+import com.tour.server.entity.UploadFile;
+import com.tour.server.mapper.*;
+import com.tour.server.security.LoginUser;
+import com.tour.server.security.JwtUtil;
+import com.tour.server.service.FileStorageService;
+import com.tour.server.service.UserService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class UserServiceImpl implements UserService {
+
+    private final UserMapper userMapper;
+    private final RoleMapper roleMapper;
+    private final UserRoleMapper userRoleMapper;
+    private final UploadFileMapper uploadFileMapper;
+    private final JwtUtil jwtUtil;
+    private final FileStorageService fileStorageService;
+
+    /** 验证码缓存（单机内存；生产可换 Redis） */
+    private static final Map<String, CachedCode> CODE_CACHE = new ConcurrentHashMap<>();
+    private static final long CODE_TTL_MS = 5 * 60 * 1000;
+
+    private static class CachedCode {
+        final String code;
+        final long expireAt;
+        CachedCode(String code, long expireAt) { this.code = code; this.expireAt = expireAt; }
+        boolean valid() { return System.currentTimeMillis() < expireAt; }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void register(RegisterRequest req) {
+        // 唯一性校验
+        LambdaQueryWrapper<User> q = new LambdaQueryWrapper<>();
+        q.eq(User::getUserName, req.getUserName());
+        if (userMapper.selectCount(q) > 0) {
+            throw new BizException(ResultCode.DUPLICATE, "用户名已存在");
+        }
+        if (StringUtils.hasText(req.getPhone())) {
+            LambdaQueryWrapper<User> pq = new LambdaQueryWrapper<>();
+            pq.eq(User::getPhone, req.getPhone());
+            if (userMapper.selectCount(pq) > 0) {
+                throw new BizException(ResultCode.DUPLICATE, "手机号已存在");
+            }
+        }
+
+        // 与旧系统一致：36 位大写 UUID（带横线）
+        String salt = UUID.randomUUID().toString().toUpperCase();
+        User user = new User();
+        BeanUtils.copyProperties(req, user);
+        if (StringUtils.hasText(req.getBirthDate())) {
+            try { user.setBirthDate(LocalDate.parse(req.getBirthDate())); } catch (Exception ignored) {}
+        }
+        user.setSalt(salt);
+        user.setPassword(encrypt(req.getPassword(), salt));
+        user.setLoginEnabled(true);
+        user.setCreateTime(LocalDateTime.now());
+        user.setUpdateTime(LocalDateTime.now());
+        userMapper.insert(user);
+
+        // 默认角色 normal
+        Role normal = roleMapper.selectOne(new LambdaQueryWrapper<Role>().eq(Role::getValue, "normal"));
+        if (normal != null) {
+            UserRole ur = new UserRole();
+            ur.setUserId(user.getId());
+            ur.setRoleId(normal.getId());
+            ur.setCreateTime(LocalDateTime.now());
+            userRoleMapper.insert(ur);
+        }
+    }
+
+    @Override
+    public LoginResponse login(LoginRequest req) {
+        // 账号支持用户名或手机号登录
+        String account = req.getUserName();
+        User user = userMapper.selectOne(new LambdaQueryWrapper<User>()
+                .and(w -> w.eq(User::getUserName, account).or().eq(User::getPhone, account))
+                .last("LIMIT 1"));
+        if (user == null || !Objects.equals(user.getPassword(), encrypt(req.getPassword(), user.getSalt()))) {
+            throw new BizException(ResultCode.BAD_CREDENTIALS);
+        }
+        // 禁止登录的账号直接拒绝（40007，前端会提示"账号已被禁用"）
+        if (Boolean.FALSE.equals(user.getLoginEnabled())) {
+            throw new BizException(ResultCode.ACCOUNT_DISABLED);
+        }
+
+        // 验证码校验（如果提供了 uuid）
+        if (StringUtils.hasText(req.getUuid())) {
+            if (!checkVerifyCode(req.getUuid(), req.getCode())) {
+                throw new BizException(ResultCode.CODE_ERROR);
+            }
+        }
+
+        List<String> roles = roleMapper.selectList(
+                new LambdaQueryWrapper<Role>()
+                        .in(Role::getId, userRoleMapper.selectRoleIdsByUserId(user.getId()))
+        ).stream().map(Role::getValue).toList();
+
+        String token = jwtUtil.generateToken(user.getId(), user.getUserName(), roles);
+        return new LoginResponse(token, user.getSalt());
+    }
+
+    @Override
+    public com.tour.server.dto.response.VerifyCodeResponse generateVerifyCode() {
+        // 生成 4 位图形验证码（干扰线 20 条）
+        cn.hutool.captcha.LineCaptcha captcha = cn.hutool.captcha.CaptchaUtil.createLineCaptcha(120, 40, 4, 20);
+        String id = UUID.randomUUID().toString().replace("-", "");
+        String code = captcha.getCode();
+        // Hutool 5.8 的 getImageBase64Data() 已包含 data:image/png;base64, 前缀
+        String image = captcha.getImageBase64Data();
+        CODE_CACHE.put(id, new CachedCode(code, System.currentTimeMillis() + CODE_TTL_MS));
+        log.info("验证码 id={} code={}", id, code);
+        return new com.tour.server.dto.response.VerifyCodeResponse(id, image);
+    }
+
+    @Override
+    public boolean checkVerifyCode(String uuid, String code) {
+        if (!StringUtils.hasText(uuid) || !StringUtils.hasText(code)) return false;
+        CachedCode cached = CODE_CACHE.get(uuid);
+        if (cached == null || !cached.valid()) {
+            CODE_CACHE.remove(uuid);
+            return false;
+        }
+        if (cached.code.equalsIgnoreCase(code)) {
+            CODE_CACHE.remove(uuid);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public void changePassword(String userId, ChangePasswordRequest req) {
+        User user = userMapper.selectById(userId);
+        if (user == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
+        if (!Objects.equals(user.getPassword(), encrypt(req.getOldPassword(), user.getSalt()))) {
+            throw new BizException(ResultCode.PARAM_ERROR, "旧密码不正确");
+        }
+        user.setPassword(encrypt(req.getNewPassword(), user.getSalt()));
+        user.setUpdateTime(LocalDateTime.now());
+        userMapper.updateById(user);
+    }
+
+    @Override
+    public User getUserInfo(String userId) {
+        User user = userMapper.selectById(userId);
+        if (user == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
+        fillRoles(user);
+        fillAvatar(user);
+        return user;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateUserInfo(String userId, User req) {
+        User user = userMapper.selectById(userId);
+        if (user == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
+
+        // 敏感字段不允许通过此接口修改
+        req.setId(userId);
+        req.setPassword(null);
+        req.setSalt(null);
+        req.setUserName(null);
+        req.setLoginEnabled(null); // 登录状态只能由管理员通过设置接口修改
+        req.setCreateTime(null);
+        req.setUpdateTime(LocalDateTime.now());
+        userMapper.updateById(req);
+    }
+
+    @Override
+    public IPage<User> listUsers(PageRequest req) {
+        Page<User> page = new Page<>(req.getCurrent(), req.getSize());
+        IPage<User> result = userMapper.selectPage(page,
+                new LambdaQueryWrapper<User>().orderByDesc(User::getCreateTime));
+        result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); });
+        return result;
+    }
+
+    @Override
+    public List<User> searchUsers(User query) {
+        LambdaQueryWrapper<User> q = new LambdaQueryWrapper<>();
+        if (StringUtils.hasText(query.getUserName())) q.like(User::getUserName, query.getUserName());
+        if (StringUtils.hasText(query.getPhone())) q.like(User::getPhone, query.getPhone());
+        if (StringUtils.hasText(query.getEmail())) q.like(User::getEmail, query.getEmail());
+        if (StringUtils.hasText(query.getName())) q.like(User::getName, query.getName());
+        List<User> users = userMapper.selectList(q);
+        users.forEach(u -> { fillRoles(u); fillAvatar(u); });
+        return users;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void setUserRoles(String userId, List<Long> roleIds) {
+        if (userMapper.selectById(userId) == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
+        userRoleMapper.delete(new LambdaQueryWrapper<UserRole>().eq(UserRole::getUserId, userId));
+        if (roleIds != null) {
+            for (Long roleId : roleIds) {
+                UserRole ur = new UserRole();
+                ur.setUserId(userId);
+                ur.setRoleId(roleId);
+                ur.setCreateTime(LocalDateTime.now());
+                userRoleMapper.insert(ur);
+            }
+        }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void setLoginEnabled(String userId, Boolean enabled) {
+        User user = userMapper.selectById(userId);
+        if (user == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
+        user.setLoginEnabled(enabled != null && enabled);
+        user.setUpdateTime(LocalDateTime.now());
+        userMapper.updateById(user);
+    }
+
+    @Override
+    public User currentUser() {
+        LoginUser lu = getCurrentLoginUser();
+        return getUserInfo(lu.getUserId());
+    }
+
+    private LoginUser getCurrentLoginUser() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof LoginUser lu)) {
+            throw new BizException(ResultCode.UNAUTHORIZED);
+        }
+        return lu;
+    }
+
+    private void fillRoles(User user) {
+        List<Long> roleIds = userRoleMapper.selectRoleIdsByUserId(user.getId());
+        if (roleIds.isEmpty()) { user.setRoles(List.of()); return; }
+        user.setRoles(roleMapper.selectList(new LambdaQueryWrapper<Role>().in(Role::getId, roleIds)));
+    }
+
+    private void fillAvatar(User user) {
+        if (!StringUtils.hasText(user.getAvatarFileId())) return;
+        UploadFile f = uploadFileMapper.selectById(user.getAvatarFileId());
+        if (f != null) {
+            User.ImageRef ref = new User.ImageRef();
+            ref.setId(f.getId());
+            ref.setUrl(f.getUrl());
+            user.setAvatar(ref);
+        }
+    }
+
+    @Override
+    public byte[] exportUsersExcel() {
+        List<User> users = userMapper.selectList(null);
+
+        // 表头：列名 -> 字段 key（与旧系统导出字段保持一致）
+        Map<String, String> headers = com.tour.server.utils.ExcelExporter.headers(
+                "名称", "userName",
+                "身份证号", "idCard",
+                "手机号", "phone",
+                "邮箱", "email",
+                "签名", "signature",
+                "生日", "birthDate",
+                "头像id", "avatarFileId",
+                "真实名称", "name",
+                "性别", "sex",
+                "学校", "school",
+                "学历", "education",
+                "专业", "major",
+                "星座", "constellation",
+                "地址", "address",
+                "省", "province",
+                "市", "city",
+                "县/区", "counties",
+                "注册时间", "createTime"
+        );
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (User u : users) {
+            Map<String, Object> row = new HashMap<>();
+            row.put("userName", u.getUserName());
+            row.put("idCard", u.getIdCard());
+            row.put("phone", u.getPhone());
+            row.put("email", u.getEmail());
+            row.put("signature", u.getSignature());
+            row.put("birthDate", u.getBirthDate());
+            row.put("avatarFileId", u.getAvatarFileId());
+            row.put("name", u.getName());
+            row.put("sex", judgeSex(u.getSex()));
+            row.put("school", u.getSchool());
+            row.put("education", u.getEducation());
+            row.put("major", u.getMajor());
+            row.put("constellation", u.getConstellation());
+            row.put("address", u.getAddress());
+            row.put("province", u.getProvince());
+            row.put("city", u.getCity());
+            row.put("counties", u.getCounties());
+            row.put("createTime", u.getCreateTime());
+            rows.add(row);
+        }
+        return com.tour.server.utils.ExcelExporter.export(headers, rows);
+    }
+
+    private String judgeSex(String sex) {
+        if (sex == null) return "未知";
+        return switch (sex) {
+            case "0" -> "女生";
+            case "1" -> "男生";
+            case "-1" -> "保密";
+            default -> "未知";
+        };
+    }
+
+    @Override
+    public List<Map<String, Object>> cityCount(String name) {
+        // 不传：按省分组
+        if (!StringUtils.hasText(name)) {
+            return countGroupBy("province", null, null);
+        }
+
+        String key = name.trim();
+        // 传省：查该省下各市
+        List<Map<String, Object>> result = countGroupBy("city", "province", key);
+        if (result != null && !result.isEmpty()) return result;
+        // 传市：查该市下各县
+        result = countGroupBy("counties", "city", key);
+        if (result != null && !result.isEmpty()) return result;
+        // 传县/区：查该县人数
+        return countGroupBy("counties", "counties", key);
+    }
+
+    /** 按 groupColumn 分组统计，可选 whereColumn = whereValue 过滤 */
+    private List<Map<String, Object>> countGroupBy(String groupColumn, String whereColumn, String whereValue) {
+        com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<User> q =
+                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
+        q.select(groupColumn + " AS name, COUNT(*) AS value")
+                .isNotNull(groupColumn)
+                .ne(groupColumn, "")
+                .groupBy(groupColumn);
+        if (whereColumn != null) {
+            q.eq(whereColumn, whereValue);
+        }
+        return userMapper.selectMaps(q);
+    }
+
+    /**
+     * 密码加密：与旧系统 tour-service 的 getMd5Password 完全一致，
+     * 否则迁移过来的存量用户无法登录。
+     * 算法：MD5(salt + 密码 + salt) 循环 3 次，结果转大写（Spring DigestUtils）。
+     */
+    private String encrypt(String password, String salt) {
+        String result = password;
+        for (int i = 0; i < 3; i++) {
+            result = org.springframework.util.DigestUtils
+                    .md5DigestAsHex((salt + result + salt).getBytes())
+                    .toUpperCase();
+        }
+        return result;
+    }
+}
