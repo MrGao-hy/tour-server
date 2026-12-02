@@ -35,6 +35,12 @@ public class DailyShareController {
         return Result.ok(shareService.publish(files, title, content, currentUserId()));
     }
 
+    /** 从已上传文件创建分享（配合分片上传）：POST /api/daily/share/create */
+    @PostMapping("/create")
+    public Result<DailyShare> create(@RequestBody CreateShareRequest req) {
+        return Result.ok(shareService.createFromFiles(req.getFileIds(), req.getTitle(), req.getContent(), currentUserId()));
+    }
+
     /** 分页查询全部：POST /api/daily/share/all */
     @PostMapping("/all")
     public Result<PageResponse<DailyShare>> all(@RequestBody(required = false) PageRequest req) {
@@ -85,5 +91,13 @@ public class DailyShareController {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth != null && auth.getPrincipal() instanceof LoginUser lu) return lu.isAdmin();
         return false;
+    }
+
+    @lombok.Data
+    public static class CreateShareRequest {
+        /** 分片上传完成后拿到的文件 ID 列表，按顺序组装，第一个作封面 */
+        private List<String> fileIds;
+        private String title;
+        private String content;
     }
 }

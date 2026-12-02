@@ -30,13 +30,15 @@ public class SecurityConfig {
     private final ObjectMapper objectMapper;
 
     /**
-     * 图片/视频文件请求完全绕过安全链：<img>/<video> 标签无法携带 Authorization 头，
-     * 且 MinIO 文件本身是公开读的。用 WebSecurityCustomizer 忽略，避免任何 matcher 差异。
+     * 图片/视频文件读取请求完全绕过安全链：<img>/<video> 标签无法携带 Authorization 头，
+     * 且 MinIO 文件本身是公开读的。仅限 GET/HEAD 读方法，
+     * /file/upload/** 等写操作仍走安全链 JWT 认证。
      */
     @Bean
     public org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer webSecurityCustomizer() {
         return web -> web.ignoring().requestMatchers(
-                new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/file/**"));
+                new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/file/**", HttpMethod.GET.name()),
+                new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/file/**", HttpMethod.HEAD.name()));
     }
 
     @Bean
@@ -48,9 +50,9 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // 登录、注册、验证码放行
                 .requestMatchers("/user/login", "/user/register", "/user/login/verifyCode").permitAll()
-                // 文件访问放行（图片/视频 <img>/<video> 无法携带 Authorization 头）
-                // 用 AntPathRequestMatcher 避免 MvcRequestMatcher 对该路径的匹配差异
-                .requestMatchers(new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/file/**")).permitAll()
+                // 文件读取放行（图片/视频 <img>/<video> 无法携带 Authorization 头），仅限 GET/HEAD
+                .requestMatchers(new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/file/**", HttpMethod.GET.name()),
+                                 new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/file/**", HttpMethod.HEAD.name())).permitAll()
                 .requestMatchers(new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/daily/share/file/**")).permitAll()
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 // 其余全部需要认证

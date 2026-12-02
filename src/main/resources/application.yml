@@ -1,5 +1,9 @@
 server:
   port: 8090
+  # 超过 multipart 限制时默认只吞 2MB 剩余请求体就 RST 连接，
+  # 前端只会看到“网络请求失败”而非错误信息；-1 表示吞完再响应
+  tomcat:
+    max-swallow-size: -1
 
 spring:
   application:
@@ -11,7 +15,8 @@ spring:
     password: ${DB_PASSWORD:gxh151}
   servlet:
     multipart:
-      max-file-size: 100MB
+      # 与 nginx client_max_body_size 500m 对齐，避免大文件上传被各层拦截
+      max-file-size: 500MB
       max-request-size: 500MB
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
@@ -33,7 +38,13 @@ jwt:
 
 # 文件存储（MinIO）
 storage:
-  url-prefix: /api/file
+  # 文件 URL 前缀：不带 /api，接口返回的文件 URL = 入口地址 + url-prefix + path
+  # 代理层（nginx/vite）需将 /file 原样转发到 8090，后端映射 GET /file/**
+  url-prefix: /file
+  # 完整访问地址前缀：接口返回的文件 URL = public-base-url + url-prefix + path
+  # 留空（默认）= 动态模式：按每次请求的入口自动生成，IP/端口/域名变化均无需改配置
+  # 显式配置 = 固定模式（生产推荐）：注入 https 域名（微信小程序合法域名同它）
+  public-base-url: ${PUBLIC_BASE_URL:}
   minio:
     endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9000}
     access-key: ${MINIO_ACCESS_KEY:minioadmin}

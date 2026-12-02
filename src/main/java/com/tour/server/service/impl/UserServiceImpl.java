@@ -264,7 +264,7 @@ public class UserServiceImpl implements UserService {
         if (f != null) {
             User.ImageRef ref = new User.ImageRef();
             ref.setId(f.getId());
-            ref.setUrl(f.getUrl());
+            ref.setUrl(fileStorageService.publicUrl(f.getPath()));
             user.setAvatar(ref);
         }
     }

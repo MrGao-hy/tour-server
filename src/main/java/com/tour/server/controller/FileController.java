@@ -5,19 +5,24 @@ import com.tour.server.common.ResultCode;
 import io.minio.GetObjectArgs;
 import io.minio.GetObjectResponse;
 import io.minio.MinioClient;
+import io.minio.StatObjectArgs;
+import io.minio.StatObjectResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import okhttp3.Headers;
-
 /**
- * MinIO 文件代理访问：GET /api/file/{objectKey}
- * url 前缀为 /api/file，故此处映射 /file
+ * MinIO 文件代理访问:GET /file/{objectKey}
+ * 文件 URL 统一不带 /api 前缀(nginx/vite 将 /file 原样转发到本服务,后端映射 /file)
+ * <p>
+ * 支持 HTTP Range 断点请求(206 Partial Content):<video> 拖进度条、
+ * 大文件分段拉取都依赖它,否则浏览器必须把整个文件下载完才能 seek。
  */
+@Slf4j
 @RestController
 @RequiredArgsConstructor
 public class FileController {
@@ -38,28 +43,112 @@ public class FileController {
             throw new BizException(ResultCode.PARAM_ERROR, "非法路径");
         }
 
-        // 兼容历史迁移数据：老 url 形如 /file/diary/daily_share/...，
-        // 但 MinIO 中实际对象名不带 diary 前缀（daily_share/...），这里统一剥离。
+        // 兼容历史迁移数据:老 url 形如 /file/diary/daily_share/...,
+        // 但 MinIO 中实际对象名不带 diary 前缀(daily_share/...),这里统一剥离。
         if (objectKey.startsWith("diary/")) {
             objectKey = objectKey.substring("diary/".length());
         }
 
-        try (GetObjectResponse object = minioClient.getObject(GetObjectArgs.builder()
-                .bucket(bucket)
-                .object(objectKey)
-                .build())) {
-            Headers headers = object.headers();
-            String contentType = headers.get("Content-Type");
+        long total;
+        String contentType;
+        try {
+            StatObjectResponse stat = minioClient.statObject(StatObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(objectKey)
+                    .build());
+            total = stat.size();
+            contentType = stat.contentType();
+        } catch (Exception e) {
+            // 不打日志会把 MinIO 连接失败等真实原因吞掉,只剩一个 404,排查会非常盲
+            log.error("读取 MinIO 对象失败: bucket={}, object={}", bucket, objectKey, e);
+            response.sendError(HttpServletResponse.SC_NOT_FOUND);
+            return;
+        }
+
+        // 告知客户端(播放器/代理)支持区间请求
+        response.setHeader("Accept-Ranges", "bytes");
+
+        // HEAD 请求只回元信息,不拉流
+        if ("HEAD".equalsIgnoreCase(request.getMethod())) {
             response.setContentType(contentType != null ? contentType : "application/octet-stream");
-            String length = headers.get("Content-Length");
-            if (length != null) {
-                response.setContentLengthLong(Long.parseLong(length));
-            }
+            response.setContentLengthLong(total);
+            return;
+        }
+
+        // <video> 拖进度条 = 浏览器发 Range: bytes=xxx-yyy,解析后把区间转发给 MinIO,只回传该段
+        long[] range = parseRange(request.getHeader("Range"), total);
+        if (range != null && range[0] > range[1]) {
+            // 区间不可满足(如起点越界)
+            response.setHeader("Content-Range", "bytes */" + total);
+            response.sendError(HttpServletResponse.SC_REQUESTED_RANGE_NOT_SATISFIABLE);
+            return;
+        }
+        boolean partial = range != null;
+        long start = partial ? range[0] : 0;
+        long end = partial ? range[1] : total - 1;
+        long length = end - start + 1;
+
+        response.setStatus(partial ? HttpServletResponse.SC_PARTIAL_CONTENT : HttpServletResponse.SC_OK);
+        if (partial) {
+            response.setHeader("Content-Range", "bytes " + start + "-" + end + "/" + total);
+        }
+        response.setContentType(contentType != null ? contentType : "application/octet-stream");
+        response.setContentLengthLong(length);
+
+        GetObjectArgs.Builder args = GetObjectArgs.builder()
+                .bucket(bucket)
+                .object(objectKey);
+        if (partial) {
+            args.offset(start).length(length);
+        }
+
+        try (GetObjectResponse object = minioClient.getObject(args.build())) {
             object.transferTo(response.getOutputStream());
         } catch (Exception e) {
+            if (response.isCommitted()) {
+                // 响应已提交后中断:拖进度条/取消播放导致客户端断开是常态,此时无法再写响应,降级 debug 避免刷屏
+                log.debug("文件传输被客户端中断: object={}", objectKey);
+                return;
+            }
+            // 不打日志会把 MinIO 连接失败等真实原因吞掉,只剩一个 404,排查会非常盲
+            log.error("读取 MinIO 对象失败: bucket={}, object={}", bucket, objectKey, e);
             response.sendError(HttpServletResponse.SC_NOT_FOUND);
             return;
         }
         response.flushBuffer();
+    }
+
+    /**
+     * 解析单区间 Range 头(bytes=start-end / bytes=start- / bytes=-suffix)。
+     * 无 Range、多区间或语法非法时返回 null(按规范忽略,回 200 全量);
+     * start > end 表示区间不可满足(如起点越界),由调用方回 416。
+     */
+    private long[] parseRange(String header, long total) {
+        if (header == null || !header.startsWith("bytes=") || header.contains(",")) {
+            return null;
+        }
+        String spec = header.substring("bytes=".length()).trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) {
+            return null;
+        }
+        String startPart = spec.substring(0, dash).trim();
+        String endPart = spec.substring(dash + 1).trim();
+        try {
+            long start;
+            long end;
+            if (startPart.isEmpty()) {
+                // bytes=-500:最后 500 字节
+                long suffix = Long.parseLong(endPart);
+                start = Math.max(total - suffix, 0);
+                end = total - 1;
+            } else {
+                start = Long.parseLong(startPart);
+                end = endPart.isEmpty() ? total - 1 : Math.min(Long.parseLong(endPart), total - 1);
+            }
+            return new long[]{start, end};
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

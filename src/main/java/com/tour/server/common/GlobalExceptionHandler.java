@@ -9,6 +9,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 @Slf4j
 @RestControllerAdvice
@@ -29,6 +30,12 @@ public class GlobalExceptionHandler {
             }
         }
         return Result.fail(ResultCode.PARAM_ERROR, msg);
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public Result<Void> handleMaxUpload(MaxUploadSizeExceededException e) {
+        log.warn("上传文件超过大小限制: maxSize={}", e.getMaxUploadSize());
+        return Result.fail(ResultCode.PARAM_ERROR, "文件超过大小限制（单文件最大 500MB）");
     }
 
     @ExceptionHandler(AccessDeniedException.class)

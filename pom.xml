@@ -106,6 +106,7 @@
     </dependencies>
 
     <build>
+        <finalName>tour-server</finalName>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

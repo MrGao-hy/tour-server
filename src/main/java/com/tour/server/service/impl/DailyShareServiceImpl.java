@@ -98,12 +98,63 @@ public class DailyShareServiceImpl implements DailyShareService {
             share.setFileCount(uploaded.size());
             share.setGroupId(share.getId());
             share.setGroupName(title);
+            // 库里存相对路径，响应统一返回完整 URL
+            uploaded.forEach(uf -> uf.setUrl(storageService.publicUrl(uf.getPath())));
+            share.setShareUrl(storageService.publicUrl(uploaded.get(0).getPath()));
             return share;
         } catch (RuntimeException e) {
             // 事务回滚数据库，但文件已写入磁盘，需补偿删除
             storedPaths.forEach(storageService::delete);
             throw e;
         }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DailyShare createFromFiles(List<String> fileIds, String title, String content, String userId) {
+        if (fileIds == null || fileIds.isEmpty()) {
+            throw new BizException(ResultCode.PARAM_ERROR, "至少选择一个文件");
+        }
+        List<String> distinctIds = fileIds.stream().filter(StringUtils::hasText).distinct().toList();
+        if (distinctIds.isEmpty()) {
+            throw new BizException(ResultCode.PARAM_ERROR, "至少选择一个文件");
+        }
+
+        List<UploadFile> files = fileMapper.selectBatchIds(distinctIds);
+        if (files.size() != distinctIds.size()) {
+            throw new BizException(ResultCode.NOT_FOUND, "存在无效的文件ID");
+        }
+        // 仅允许用自己上传的文件组装分享
+        files.forEach(f -> checkOwner(f.getUserId(), userId, false));
+
+        LocalDateTime now = LocalDateTime.now();
+        DailyShare share = new DailyShare();
+        share.setUserId(userId);
+        share.setTitle(title);
+        share.setContent(content);
+        share.setFileId(files.get(0).getId());
+        share.setCreateTime(now);
+        share.setUpdateTime(now);
+        shareMapper.insert(share);
+
+        int order = 1;
+        for (UploadFile f : files) {
+            ShareFile link = new ShareFile();
+            link.setShareId(share.getId());
+            link.setFileId(f.getId());
+            link.setSortOrder(order++);
+            link.setCreateTime(now);
+            shareFileMapper.insert(link);
+        }
+
+        // 响应装配：库存相对路径，返回完整 URL
+        share.setFiles(files);
+        share.setFileCount(files.size());
+        share.setGroupId(share.getId());
+        share.setGroupName(title);
+        files.forEach(f -> f.setUrl(storageService.publicUrl(f.getPath())));
+        share.setShareUrl(storageService.publicUrl(files.get(0).getPath()));
+        return share;
     }
 
     @Override
@@ -161,6 +212,7 @@ public class DailyShareServiceImpl implements DailyShareService {
             UploadFile f = fileMap.get(link.getFileId());
             if (f != null) result.add(f);
         }
+        result.forEach(f -> f.setUrl(storageService.publicUrl(f.getPath())));
         return result;
     }
 
@@ -228,6 +280,9 @@ public class DailyShareServiceImpl implements DailyShareService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public UploadFile uploadAvatar(MultipartFile file, String userId) {
+        User user = userMapper.selectById(userId);
+        String oldAvatarFileId = user == null ? null : user.getAvatarFileId();
+
         UploadFile uf = storageService.store(file, userId, "avatar", null);
         LocalDateTime now = LocalDateTime.now();
         uf.setCreateTime(now);
@@ -236,12 +291,18 @@ public class DailyShareServiceImpl implements DailyShareService {
         uf.setMessage("上传成功");
         fileMapper.insert(uf);
 
-        User user = userMapper.selectById(userId);
         if (user != null) {
             user.setAvatarFileId(uf.getId());
             user.setUpdateTime(now);
             userMapper.updateById(user);
         }
+
+        // 新头像已生效，旧头像复用通用删除逻辑清理（文件记录 + MinIO 对象，事务提交后删除）
+        if (StringUtils.hasText(oldAvatarFileId)) {
+            deleteFile(oldAvatarFileId, userId, true);
+        }
+
+        uf.setUrl(storageService.publicUrl(uf.getPath()));
         return uf;
     }
 
@@ -293,6 +354,14 @@ public class DailyShareServiceImpl implements DailyShareService {
             }
             share.setFiles(files);
             share.setFileCount(files.size());
+            // 库存相对路径 -> 完整 URL（以 path 为准动态重算，换域名只需改配置）
+            files.forEach(f -> f.setUrl(storageService.publicUrl(f.getPath())));
+            if (StringUtils.hasText(share.getFileId()) && !files.isEmpty()) {
+                UploadFile cover = files.stream()
+                        .filter(f -> share.getFileId().equals(f.getId()))
+                        .findFirst().orElse(files.get(0));
+                share.setShareUrl(storageService.publicUrl(cover.getPath()));
+            }
             // 兼容前端旧字段
             share.setGroupId(share.getId());
             share.setGroupName(share.getTitle());
@@ -306,7 +375,7 @@ public class DailyShareServiceImpl implements DailyShareService {
                 if (av != null) {
                     User.ImageRef ref = new User.ImageRef();
                     ref.setId(av.getId());
-                    ref.setUrl(av.getUrl());
+                    ref.setUrl(storageService.publicUrl(av.getPath()));
                     share.setAvatar(ref);
                 }
             }

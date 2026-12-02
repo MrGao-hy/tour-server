@@ -109,6 +109,7 @@ mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=8091"
 | | `POST /daily/share/delete` / `POST /daily/share/delete/group` | 删单文件 / 删整组 |
 | 文件 | `GET /file/**` | 文件访问（MinIO 代理） |
 | | `POST /file/delete` | 删除文件 |
+| | `POST /file/upload/init` / `chunk` / `complete` / `abort` | 大文件分片上传（断点续传） |
 | 管理 | `POST /user/list` / `POST /user/search` | 用户分页 / 搜索 |
 | | `GET /user/export` | 导出用户 Excel |
 | | `GET /user/city/count` | 城市分布统计 |

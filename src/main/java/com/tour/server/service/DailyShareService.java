@@ -15,6 +15,9 @@ public interface DailyShareService {
      */
     DailyShare publish(List<MultipartFile> files, String title, String content, String userId);
 
+    /** 从已上传文件创建分享（配合分片上传：文件先行分片上传拿到 id，再组装分享） */
+    DailyShare createFromFiles(List<String> fileIds, String title, String content, String userId);
+
     /** 分页查询分享列表（通过中间表装配文件，无 N+1） */
     IPage<DailyShare> listShares(PageRequest req);
 

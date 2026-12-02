@@ -11,6 +11,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
@@ -31,6 +33,10 @@ public class MinioFileStorageService implements FileStorageService {
 
     @Value("${storage.url-prefix}")
     private String urlPrefix;
+
+    /** 完整地址前缀；留空则按每次请求的入口动态生成 */
+    @Value("${storage.public-base-url:}")
+    private String publicBaseUrl;
 
     @Override
     public UploadFile store(MultipartFile file, String userId, String source, String businessDate) {
@@ -73,6 +79,29 @@ public class MinioFileStorageService implements FileStorageService {
     }
 
     @Override
+    public String buildObjectKey(String source, String date, String originalName) {
+        String storedName = System.currentTimeMillis() + "_" + UUID.randomUUID().toString().replace("-", "")
+                + "." + getExtension(originalName);
+        return source + "/" + date + "/" + storedName;
+    }
+
+    @Override
+    public UploadFile newUploadFile(String originalName, String objectKey, long size, String userId) {
+        String extension = getExtension(originalName);
+        UploadFile uf = new UploadFile();
+        uf.setPrimaryName(originalName);
+        uf.setExtension(extension);
+        uf.setFileType(detectType(extension));
+        uf.setSizeBytes(size);
+        uf.setSizeText(formatSize(size));
+        uf.setFileName(objectKey.substring(objectKey.lastIndexOf('/') + 1));
+        uf.setPath(objectKey);
+        uf.setUrl(getUrl(objectKey));
+        uf.setUserId(userId);
+        return uf;
+    }
+
+    @Override
     public void delete(String path) {
         if (path == null || path.isBlank()) return;
         try {
@@ -88,6 +117,40 @@ public class MinioFileStorageService implements FileStorageService {
     @Override
     public String getUrl(String path) {
         return urlPrefix + "/" + path;
+    }
+
+    @Override
+    public String publicUrl(String path) {
+        if (path == null || path.isBlank()) return null;
+        // URL 统一走 /file 前缀（不带 /api），代理层需将 /file 原样转发到本服务
+        return resolveBase() + urlPrefix + "/" + path;
+    }
+
+    /**
+     * 文件访问基础地址：显式配置优先（生产固定域名用）；
+     * 未配置时跟随当前请求入口自动生成（IP/端口/域名变化均无需改配置）。
+     */
+    private String resolveBase() {
+        if (publicBaseUrl != null && !publicBaseUrl.isBlank()) {
+            return trimSlash(publicBaseUrl);
+        }
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+            var request = attrs.getRequest();
+            String host = request.getHeader("X-Forwarded-Host");
+            if (host == null || host.isBlank()) {
+                host = request.getHeader("Host");
+            }
+            if (host != null && !host.isBlank()) {
+                String proto = request.getHeader("X-Forwarded-Proto");
+                if (proto == null || proto.isBlank()) proto = request.getScheme();
+                return proto + "://" + trimSlash(host);
+            }
+        }
+        return "http://127.0.0.1:3333";
+    }
+
+    private String trimSlash(String s) {
+        return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
     }
 
     private String getExtension(String name) {
