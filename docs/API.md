@@ -1,6 +1,6 @@
 # tour-server 接口文档
 
-> 配套前端：`tour-pc`（React + Vite）。本文档按当前后端源码整理，覆盖全部 23 个接口。
+> 配套前端：`tour-pc`（React + Vite）。本文档按当前后端源码整理，覆盖全部 24 个接口。
 > 最近重建：2026-11-27（原文件误删后按代码重新生成，已包含导出 Excel、城市分布、登录开关、验证码图片等后续新增接口）。
 
 ---
@@ -130,7 +130,7 @@
 - 响应：
 
 ```json
-{ "code": 0, "data": { "token": "eyJhbGciOi...", "salt": "50483BA9-CC9E-4196-A709-503216937E70" } }
+{ "code": 0, "data": { "token": "eyJhbGciOi..." } }
 ```
 
 - 校验顺序：账号密码 → 登录开关（`40007`）→ 验证码（`40005`）。
@@ -158,7 +158,7 @@
 
 - 权限：需认证（只能改自己）
 - 请求体：`User` 对象（部分字段即可）
-- 说明：服务端强制忽略 `id`、`userName`、`password`、`salt`、`loginEnabled`、`createTime`，防止越权改敏感字段；登录状态只能由管理员的设置接口修改。
+- 说明：服务端强制忽略 `id`、`userName`、`password`、`salt`、`loginEnabled`、`createTime`，防止越权改敏感字段（`password`/`salt` 另有 `@JsonIgnore` 双保险）；登录状态只能由管理员的设置接口修改。
 - 响应：`data: null`
 
 ### 3.3 用户列表（分页）`POST /api/user/list`
@@ -224,6 +224,45 @@
 - 请求体：`{ "userId": "...", "loginEnabled": false }`
 - 说明：`false` 后该用户无法登录（`40007`），已签发 token 在后续请求中也会失效。
 - 响应：`data: null`
+
+### 3.9 用户列表按姓氏首字母分组 `GET /api/user/list/letter`
+
+- 权限：需认证（所有登录用户可查看）
+- 请求：无参数
+- 说明：通讯录样式返回全部用户。按展示名称（优先真实姓名 `name`，为空取 `userName`）的姓氏拼音首字母分组；特殊姓氏多音字按姓氏读音修正（如曾→zeng、单→shan、解→xie、仇→qiu、查→zha、盖→ge、区→ou 等，复姓万俟/单于/尉迟/长孙取整体读音）；无法识别的（空名/数字/emoji 开头）归入 `#` 组且排最后。组内按姓名拼音排序。
+- 响应：`data` 为分组数组（letter 字母升序，`#` 最后）：
+
+```json
+{
+  "code": 0,
+  "data": [
+    {
+      "letter": "C",
+      "users": [
+        {
+          "id": "2125919860703444994",
+          "name": "陈小明",
+          "roles": ["normal"],
+          "signature": "热爱旅行",
+          "avatar": { "id": "...", "url": "http://127.0.0.1:3333/file/avatar/2026-07-25/xxx.jpg" }
+        }
+      ]
+    },
+    { "letter": "Z", "users": [ /* 曾、张、赵 ... */ ] }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| letter | 首字母 A-Z；无法识别归入 `#` |
+| users[].id | 用户ID |
+| users[].name | 展示名称（优先真实姓名，为空取用户名） |
+| users[].roles | 权限角色 value 列表（`admin` / `manager` / `vip` / `normal`） |
+| users[].signature | 个性签名 |
+| users[].avatar | 头像 `{id, url}`，url 为后端动态拼接的完整地址，可直接渲染 |
+
+> 只返回上述 5 个字段，不含手机号、身份证等敏感信息；实现见 `SurnamePinyinUtil`（特殊姓氏映射表 + TinyPinyin 兖底）。
 
 ---
 
@@ -442,7 +481,7 @@
 |---|---|---|
 | id | string | 19 位雪花 ID |
 | userName / name | string | 用户名 / 真实姓名 |
-| password / salt | string | 密码密文 / 盐（**接口会返回，注意前端不要展示**） |
+| password / salt | string | 密码密文 / 盐，**仅服务端加密校验用，所有接口均不返回**（`@JsonIgnore`） |
 | phone / phoneBackup | string | 主号 / 备用号 |
 | email / idCard | string | 邮箱 / 身份证 |
 | avatarFileId | string | 头像文件ID |
