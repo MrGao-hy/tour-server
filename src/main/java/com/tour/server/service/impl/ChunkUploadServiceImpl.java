@@ -7,8 +7,11 @@ import com.tour.server.entity.UploadFile;
 import com.tour.server.mapper.UploadFileMapper;
 import com.tour.server.service.ChunkUploadService;
 import com.tour.server.service.FileStorageService;
+import com.tour.server.utils.ImageFormatChecker;
+import com.tour.server.utils.ImageTranscoder;
 import io.minio.ComposeObjectArgs;
 import io.minio.ComposeSource;
+import io.minio.GetObjectArgs;
 import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
@@ -24,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -31,6 +35,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -124,6 +129,7 @@ public class ChunkUploadServiceImpl implements ChunkUploadService {
         }
 
         // 校验合并后总大小，不符则清理残缺正式对象并拒绝入库
+        long storedSize;
         try {
             long actual = minioClient.statObject(StatObjectArgs.builder()
                     .bucket(bucket).object(objectKey).build()).size();
@@ -132,6 +138,7 @@ public class ChunkUploadServiceImpl implements ChunkUploadService {
                 throw new BizException(ResultCode.PARAM_ERROR,
                         "文件大小校验失败（期望 " + fileSize + "，实际 " + actual + "）");
             }
+            storedSize = actual;
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -140,7 +147,39 @@ public class ChunkUploadServiceImpl implements ChunkUploadService {
             throw new BizException(ResultCode.SERVER_ERROR, "文件校验失败");
         }
 
-        UploadFile uf = storageService.newUploadFile(fileName, objectKey, fileSize, userId);
+        // 魔数嗅探："扩展名 .jpg 实为 AVIF/HEIC"的伪格式图片（上传后必然裂图）
+        // 自动转码为真 JPEG 后继续入库；转码失败（HEIC 等）降级为"清理+提示转格式"拒绝
+        boolean transcoded = false;
+        try (InputStream head = minioClient.getObject(GetObjectArgs.builder()
+                .bucket(bucket).object(objectKey).offset(0L).length(32L).build())) {
+            String real = ImageFormatChecker.detectRealFormat(fileName, head.readNBytes(32));
+            if (ImageFormatChecker.isBrowserIncompatible(real)) {
+                long jpegSize = transcodeAndReplace(objectKey, real, storedSize);
+                if (jpegSize < 0) {
+                    // 转码失败：正式对象与临时分片都不再需要
+                    removeObjectQuietly(objectKey);
+                    deleteChunks(uploadId);
+                    throw new BizException(ResultCode.PARAM_ERROR,
+                            "图片实际是 " + real.toUpperCase(Locale.ROOT)
+                                    + " 格式（常见于 iPhone/微博保存的图片），浏览器无法显示，请转为 JPG/PNG 后再上传");
+                }
+                storedSize = jpegSize;
+                transcoded = true;
+            }
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            removeObjectQuietly(objectKey);
+            log.error("嗅探图片格式失败: {}", objectKey, e);
+            throw new BizException(ResultCode.SERVER_ERROR, "文件校验失败");
+        }
+
+        UploadFile uf = storageService.newUploadFile(fileName, objectKey, storedSize, userId);
+        if (transcoded) {
+            // 入库元数据按真 JPEG 记录（原文件扩展名可能是 .jpg 伪格式或 .heic）
+            uf.setExtension("jpg");
+            uf.setFileType("image");
+        }
         LocalDateTime now = LocalDateTime.now();
         uf.setCreateTime(now);
         uf.setUpdateTime(now);
@@ -194,6 +233,33 @@ public class ChunkUploadServiceImpl implements ChunkUploadService {
         }
         Collections.sort(result);
         return result;
+    }
+
+    /** 伪格式转码上限：转码需整图入内存，超大图不转码直接走拒绝 */
+    private static final long MAX_TRANSCODE_BYTES = ImageTranscoder.MAX_TRANSCODE_BYTES;
+
+    /**
+     * 拉取整个对象转码为 JPEG 后回写原 objectKey（对象名/文件名不变，扩展名仍 .jpg 但内容已是真 JPEG）。
+     * 返回转码后大小；失败返回 -1，由调用方走拒绝路径。
+     */
+    private long transcodeAndReplace(String objectKey, String realFormat, long currentSize) {
+        if (currentSize > MAX_TRANSCODE_BYTES) return -1;
+        try (InputStream is = minioClient.getObject(GetObjectArgs.builder()
+                .bucket(bucket).object(objectKey).build())) {
+            byte[] jpeg = ImageTranscoder.transcodeToJpeg(is.readAllBytes());
+            if (jpeg == null || jpeg.length == 0) return -1;
+            minioClient.putObject(PutObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(objectKey)
+                    .stream(new ByteArrayInputStream(jpeg), jpeg.length, -1)
+                    .contentType("image/jpeg")
+                    .build());
+            log.info("伪格式图片({})已自动转码为JPEG: {} ({} -> {} 字节)", realFormat, objectKey, currentSize, jpeg.length);
+            return jpeg.length;
+        } catch (Exception e) {
+            log.error("伪格式图片转码存储失败: {}", objectKey, e);
+            return -1;
+        }
     }
 
     private void deleteChunks(String uploadId) {

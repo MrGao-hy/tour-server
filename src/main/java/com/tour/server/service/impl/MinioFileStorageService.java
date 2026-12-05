@@ -4,6 +4,8 @@ import com.tour.server.common.BizException;
 import com.tour.server.common.ResultCode;
 import com.tour.server.entity.UploadFile;
 import com.tour.server.service.FileStorageService;
+import com.tour.server.utils.ImageFormatChecker;
+import com.tour.server.utils.ImageTranscoder;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
@@ -15,6 +17,8 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -38,6 +42,13 @@ public class MinioFileStorageService implements FileStorageService {
     @Value("${storage.public-base-url:}")
     private String publicBaseUrl;
 
+    /** 伪格式转码失败的拒绝提示（直传链路共用） */
+    private BizException pseudoFormatReject(String real) {
+        return new BizException(ResultCode.PARAM_ERROR,
+                "图片实际是 " + real.toUpperCase(Locale.ROOT)
+                        + " 格式（常见于 iPhone/微博保存的图片），浏览器无法显示，请转为 JPG/PNG 后再上传");
+    }
+
     @Override
     public UploadFile store(MultipartFile file, String userId, String source, String businessDate) {
         if (file == null || file.isEmpty()) {
@@ -47,19 +58,66 @@ public class MinioFileStorageService implements FileStorageService {
         String original = file.getOriginalFilename() == null ? "file" : file.getOriginalFilename();
         String extension = getExtension(original);
 
+        // 魔数嗅探："扩展名 .jpg 实为 AVIF/HEIC"的伪格式图片（上传后必然裂图）
+        String pseudoFormat = null;
+        try (InputStream is = file.getInputStream()) {
+            String real = ImageFormatChecker.detectRealFormat(original, is.readNBytes(32));
+            if (ImageFormatChecker.isBrowserIncompatible(real)) {
+                pseudoFormat = real;
+            }
+        } catch (IOException e) {
+            throw new BizException(ResultCode.PARAM_ERROR, "读取文件内容失败");
+        }
+
+        // 伪格式图片自动转码为真 JPEG 存储；转码失败（HEIC 等）保持拒绝并提示转格式
+        byte[] transcodedJpeg = null;
+        if (pseudoFormat != null) {
+            if (file.getSize() > ImageTranscoder.MAX_TRANSCODE_BYTES) {
+                throw pseudoFormatReject(pseudoFormat);
+            }
+            try (InputStream is = file.getInputStream()) {
+                transcodedJpeg = ImageTranscoder.transcodeToJpeg(is.readAllBytes());
+            } catch (IOException e) {
+                throw new BizException(ResultCode.PARAM_ERROR, "读取文件内容失败");
+            }
+            if (transcodedJpeg == null || transcodedJpeg.length == 0) {
+                throw pseudoFormatReject(pseudoFormat);
+            }
+            // 落盘/入库统一按真 JPEG：存储名后缀、DB 扩展名、fileType 都不再保留原伪扩展名
+            extension = "jpg";
+            log.info("伪格式图片({})已自动转码为JPEG: {} ({} -> {} 字节)",
+                    pseudoFormat, original, file.getSize(), transcodedJpeg.length);
+        }
+
         String date = businessDate != null ? businessDate : LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE);
         String storedName = System.currentTimeMillis() + "_" + UUID.randomUUID().toString().replace("-", "") + "." + extension;
 
         // 对象名：{source}/{date}/{storedName}，与历史数据的相对路径格式保持一致
         String objectKey = source + "/" + date + "/" + storedName;
 
-        try (InputStream is = file.getInputStream()) {
-            minioClient.putObject(PutObjectArgs.builder()
-                    .bucket(bucket)
-                    .object(objectKey)
-                    .stream(is, file.getSize(), -1)
-                    .contentType(file.getContentType() == null ? "application/octet-stream" : file.getContentType())
-                    .build());
+        long storedSize;
+        try {
+            if (transcodedJpeg != null) {
+                storedSize = transcodedJpeg.length;
+                try (InputStream is = new ByteArrayInputStream(transcodedJpeg)) {
+                    minioClient.putObject(PutObjectArgs.builder()
+                            .bucket(bucket)
+                            .object(objectKey)
+                            .stream(is, storedSize, -1)
+                            .contentType("image/jpeg")
+                            .build());
+                }
+            } else {
+                storedSize = file.getSize();
+                try (InputStream is = file.getInputStream()) {
+                    minioClient.putObject(PutObjectArgs.builder()
+                            .bucket(bucket)
+                            .object(objectKey)
+                            .stream(is, file.getSize(), -1)
+                            .contentType(file.getContentType() == null ? "application/octet-stream" : file.getContentType())
+                            .build());
+                }
+            }
         } catch (Exception e) {
             log.error("上传文件到 MinIO 失败: {}", objectKey, e);
             throw new BizException(ResultCode.SERVER_ERROR, "文件存储失败");
@@ -69,8 +127,8 @@ public class MinioFileStorageService implements FileStorageService {
         uf.setPrimaryName(original);
         uf.setExtension(extension);
         uf.setFileType(detectType(extension));
-        uf.setSizeBytes(file.getSize());
-        uf.setSizeText(formatSize(file.getSize()));
+        uf.setSizeBytes(storedSize);
+        uf.setSizeText(formatSize(storedSize));
         uf.setFileName(storedName);
         uf.setPath(objectKey);
         uf.setUrl(getUrl(objectKey));

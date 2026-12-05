@@ -80,6 +80,31 @@
             <version>8.5.17</version>
         </dependency>
 
+        <!-- 服务端图片转码：HEIC/AVIF 等浏览器无法解码的伪格式图片自动转 JPEG（FFmpeg JNI） -->
+        <!-- FFmpeg 8.0+ 才支持 iPhone HEIC 的 tile(grid)/tmap 结构；7.1.x 实测报 moov atom not found，必须 8.0+ -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>javacv</artifactId>
+            <version>1.5.14</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>ffmpeg</artifactId>
+            <version>8.1.2-1.5.14</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>ffmpeg</artifactId>
+            <version>8.1.2-1.5.14</version>
+            <classifier>windows-x86_64</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>javacpp</artifactId>
+            <version>1.5.14</version>
+            <classifier>windows-x86_64</classifier>
+        </dependency>
+
         <!-- Excel 导出（与旧系统一致使用 poi 5.1.0 / HSSFWorkbook，生成 .xls） -->
         <dependency>
             <groupId>org.apache.poi</groupId>
