@@ -74,6 +74,13 @@
             <version>${hutool.version}</version>
         </dependency>
 
+        <!-- 拼音库：用户列表按姓氏首字母分组；特殊姓氏读音由 SurnamePinyinUtil 映射表修正 -->
+        <dependency>
+            <groupId>com.belerweb</groupId>
+            <artifactId>pinyin4j</artifactId>
+            <version>2.5.1</version>
+        </dependency>
+
         <dependency>
             <groupId>io.minio</groupId>
             <artifactId>minio</artifactId>

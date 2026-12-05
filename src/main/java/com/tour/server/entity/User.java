@@ -54,6 +54,10 @@ public class User {
     @TableField(exist = false)
     private ImageRef avatar;
 
+    /** 非表字段：搜索用出生年份（按 birthDate 的年份匹配） */
+    @TableField(exist = false)
+    private Integer birthYear;
+
     @Data
     public static class ImageRef {
         private String id;

@@ -5,6 +5,7 @@ import com.tour.server.common.Result;
 import com.tour.server.dto.request.*;
 import com.tour.server.dto.response.LoginResponse;
 import com.tour.server.dto.response.PageResponse;
+import com.tour.server.dto.response.UserLetterGroupResponse;
 import com.tour.server.entity.Role;
 import com.tour.server.entity.UploadFile;
 import com.tour.server.entity.User;
@@ -85,10 +86,16 @@ public class UserController {
         return Result.ok(PageResponse.of(userService.listUsers(req)));
     }
 
-    /** 条件搜索：POST /api/user/search */
+    /** 条件搜索：POST /api/user/search（分页） */
     @PostMapping("/user/search")
-    public Result<List<User>> search(@RequestBody User query) {
-        return Result.ok(userService.searchUsers(query));
+    public Result<PageResponse<User>> search(@RequestBody UserSearchRequest req) {
+        return Result.ok(PageResponse.of(userService.searchUsers(req, req.getCurrent(), req.getSize())));
+    }
+
+    /** 全部用户按姓氏首字母分组：GET /api/user/list/letter（通讯录样式） */
+    @GetMapping("/user/list/letter")
+    public Result<List<UserLetterGroupResponse>> userListByLetter() {
+        return Result.ok(userService.listUsersGroupedByLetter());
     }
 
     /** 导出用户数据 Excel：GET /api/user/export */

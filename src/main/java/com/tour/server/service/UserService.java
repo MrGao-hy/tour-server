@@ -37,8 +37,11 @@ public interface UserService {
     /** 分页用户列表 */
     IPage<User> listUsers(PageRequest req);
 
-    /** 条件搜索 */
-    List<User> searchUsers(User query);
+    /** 全部用户按姓氏首字母分组（通讯录样式，只含基础展示字段） */
+    List<com.tour.server.dto.response.UserLetterGroupResponse> listUsersGroupedByLetter();
+
+    /** 条件搜索（分页） */
+    IPage<User> searchUsers(User query, Integer current, Integer size);
 
     /** 设置用户角色（全量替换） */
     void setUserRoles(String userId, List<Long> roleIds);

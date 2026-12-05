@@ -7,6 +7,8 @@ import com.tour.server.common.BizException;
 import com.tour.server.common.ResultCode;
 import com.tour.server.dto.request.*;
 import com.tour.server.dto.response.LoginResponse;
+import com.tour.server.dto.response.UserCardResponse;
+import com.tour.server.dto.response.UserLetterGroupResponse;
 import com.tour.server.entity.Role;
 import com.tour.server.entity.User;
 import com.tour.server.entity.UserRole;
@@ -16,6 +18,7 @@ import com.tour.server.security.LoginUser;
 import com.tour.server.security.JwtUtil;
 import com.tour.server.service.FileStorageService;
 import com.tour.server.service.UserService;
+import com.tour.server.utils.SurnamePinyinUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -28,6 +31,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -200,16 +204,85 @@ public class UserServiceImpl implements UserService {
         return result;
     }
 
+    /** 全部用户按姓氏首字母分组（通讯录样式） */
     @Override
-    public List<User> searchUsers(User query) {
+    public List<UserLetterGroupResponse> listUsersGroupedByLetter() {
+        List<User> users = userMapper.selectList(null);
+
+        // 批量查角色关联与头像，避免逐用户 N+1
+        List<UserRole> allUserRoles = userRoleMapper.selectList(null);
+        Map<String, List<Long>> userIdRoleIds = new HashMap<>();
+        Set<Long> allRoleIds = new HashSet<>();
+        for (UserRole ur : allUserRoles) {
+            userIdRoleIds.computeIfAbsent(ur.getUserId(), k -> new ArrayList<>()).add(ur.getRoleId());
+            allRoleIds.add(ur.getRoleId());
+        }
+        Map<Long, String> roleValues = allRoleIds.isEmpty() ? Map.of()
+                : roleMapper.selectBatchIds(allRoleIds).stream()
+                    .collect(Collectors.toMap(Role::getId, Role::getValue));
+        Set<String> avatarIds = users.stream().map(User::getAvatarFileId)
+                .filter(StringUtils::hasText).collect(Collectors.toSet());
+        Map<String, UploadFile> avatarFiles = avatarIds.isEmpty() ? Map.of()
+                : uploadFileMapper.selectBatchIds(avatarIds).stream()
+                    .collect(Collectors.toMap(UploadFile::getId, f -> f));
+
+        // 组装卡片并按姓氏首字母分组
+        Map<String, List<UserCardResponse>> grouped = new HashMap<>();
+        for (User u : users) {
+            String displayName = StringUtils.hasText(u.getName()) ? u.getName() : u.getUserName();
+            UserCardResponse card = new UserCardResponse();
+            card.setId(u.getId());
+            card.setName(displayName);
+            card.setSignature(u.getSignature());
+            card.setRoles(userIdRoleIds.getOrDefault(u.getId(), List.of()).stream()
+                    .map(roleValues::get).filter(Objects::nonNull).toList());
+            if (StringUtils.hasText(u.getAvatarFileId())) {
+                UploadFile f = avatarFiles.get(u.getAvatarFileId());
+                if (f != null) {
+                    User.ImageRef ref = new User.ImageRef();
+                    ref.setId(f.getId());
+                    ref.setUrl(fileStorageService.publicUrl(f.getPath()));
+                    card.setAvatar(ref);
+                }
+            }
+            grouped.computeIfAbsent(SurnamePinyinUtil.firstLetter(displayName), k -> new ArrayList<>()).add(card);
+        }
+
+        // 字母组按 A-Z 输出，无法识别的 # 组放最后；组内按姓名拼音排序
+        List<UserLetterGroupResponse> result = new ArrayList<>();
+        for (char c = 'A'; c <= 'Z'; c++) {
+            appendLetterGroup(result, grouped.remove(String.valueOf(c)), String.valueOf(c));
+        }
+        appendLetterGroup(result, grouped.remove("#"), "#");
+        return result;
+    }
+
+    /** 追加字母分组并对组内按姓名拼音排序；空组跳过 */
+    private void appendLetterGroup(List<UserLetterGroupResponse> result, List<UserCardResponse> cards, String letter) {
+        if (cards == null || cards.isEmpty()) return;
+        cards.sort(Comparator.comparing(card -> SurnamePinyinUtil.sortKey(card.getName())));
+        result.add(new UserLetterGroupResponse(letter, cards));
+    }
+
+    @Override
+    public IPage<User> searchUsers(User query, Integer current, Integer size) {
         LambdaQueryWrapper<User> q = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(query.getUserName())) q.like(User::getUserName, query.getUserName());
         if (StringUtils.hasText(query.getPhone())) q.like(User::getPhone, query.getPhone());
         if (StringUtils.hasText(query.getEmail())) q.like(User::getEmail, query.getEmail());
         if (StringUtils.hasText(query.getName())) q.like(User::getName, query.getName());
-        List<User> users = userMapper.selectList(q);
-        users.forEach(u -> { fillRoles(u); fillAvatar(u); });
-        return users;
+        if (StringUtils.hasText(query.getSex())) q.eq(User::getSex, query.getSex());
+        if (StringUtils.hasText(query.getIdCard())) q.like(User::getIdCard, query.getIdCard());
+        if (StringUtils.hasText(query.getProvince())) q.like(User::getProvince, query.getProvince());
+        if (StringUtils.hasText(query.getConstellation())) q.like(User::getConstellation, query.getConstellation());
+        // 出生年份：按 birth_date 的年份匹配，{0} 占位符防注入
+        if (query.getBirthYear() != null) q.apply("YEAR(birth_date) = {0}", query.getBirthYear());
+        Page<User> page = new Page<>(
+                current == null || current < 1 ? 1 : current,
+                size == null || size < 1 ? 10 : size);
+        IPage<User> result = userMapper.selectPage(page, q.orderByDesc(User::getCreateTime));
+        result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); });
+        return result;
     }
 
     @Override
