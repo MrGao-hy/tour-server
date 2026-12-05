@@ -16,7 +16,7 @@ public interface UserService {
     /** 注册 */
     void register(RegisterRequest req);
 
-    /** 登录，返回 token + salt */
+    /** 登录，返回 token */
     LoginResponse login(LoginRequest req);
 
     /** 生成图形验证码，返回 id 与 base64 图片 */

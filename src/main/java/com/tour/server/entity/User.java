@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.TableField;
 import lombok.Data;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -20,7 +21,11 @@ public class User {
     private String userName;
     private String name;
     private String idCard;
+    /** 密文密码；序列化时永不外泄 */
+    @JsonIgnore
     private String password;
+    /** 密码盐值；仅服务端加密校验用，序列化时永不外泄 */
+    @JsonIgnore
     private String salt;
     private String phone;
     private String phoneBackup;

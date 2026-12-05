@@ -126,7 +126,7 @@ public class UserServiceImpl implements UserService {
         ).stream().map(Role::getValue).toList();
 
         String token = jwtUtil.generateToken(user.getId(), user.getUserName(), roles);
-        return new LoginResponse(token, user.getSalt());
+        return new LoginResponse(token);
     }
 
     @Override
