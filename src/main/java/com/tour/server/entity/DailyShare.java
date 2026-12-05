@@ -62,3 +62,7 @@ public class DailyShare {
     @TableField(exist = false)
     private Integer fileCount;
 }
+
+
+
+

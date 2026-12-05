@@ -298,7 +298,8 @@ public class DailyShareServiceImpl implements DailyShareService {
         }
 
         // 新头像已生效，旧头像复用通用删除逻辑清理（文件记录 + MinIO 对象，事务提交后删除）
-        if (StringUtils.hasText(oldAvatarFileId)) {
+        // 旧记录可能因历史删除未清引用而缺失（悬空 avatar_file_id），缺失时跳过清理，不阻断本次上传
+        if (StringUtils.hasText(oldAvatarFileId) && fileMapper.selectById(oldAvatarFileId) != null) {
             deleteFile(oldAvatarFileId, userId, true);
         }
 
