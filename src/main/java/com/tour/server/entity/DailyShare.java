@@ -32,6 +32,9 @@ public class DailyShare {
     /** 封面文件访问地址 */
     private String shareUrl;
 
+    /** 封面缩略图对象路径（thumb/ 目录，首次封面列表访问时懒生成后回写；为空表示尚未生成） */
+    private String thumbPath;
+
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime createTime;
 

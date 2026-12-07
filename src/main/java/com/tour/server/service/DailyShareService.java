@@ -2,6 +2,7 @@ package com.tour.server.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.tour.server.dto.request.PageRequest;
+import com.tour.server.dto.response.ShareCoverResponse;
 import com.tour.server.entity.DailyShare;
 import com.tour.server.entity.UploadFile;
 import org.springframework.web.multipart.MultipartFile;
@@ -23,6 +24,9 @@ public interface DailyShareService {
 
     /** 分页查询指定用户的分享 */
     IPage<DailyShare> listUserShares(String targetUserId, PageRequest req);
+
+    /** 分页查询分享封面列表（轻量：只返回首图缩略图 / 视频截图，不含文件明细） */
+    IPage<ShareCoverResponse> listShareCovers(PageRequest req);
 
     /** 查询单条分享详情（含文件列表） */
     DailyShare getShare(String shareId);

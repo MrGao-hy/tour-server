@@ -1,11 +1,13 @@
 package com.tour.server.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.tour.server.common.BizException;
 import com.tour.server.common.ResultCode;
 import com.tour.server.dto.request.PageRequest;
+import com.tour.server.dto.response.ShareCoverResponse;
 import com.tour.server.entity.DailyShare;
 import com.tour.server.entity.ShareFile;
 import com.tour.server.entity.UploadFile;
@@ -16,6 +18,7 @@ import com.tour.server.mapper.UploadFileMapper;
 import com.tour.server.mapper.UserMapper;
 import com.tour.server.service.DailyShareService;
 import com.tour.server.service.FileStorageService;
+import com.tour.server.service.ThumbnailService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -42,6 +45,7 @@ public class DailyShareServiceImpl implements DailyShareService {
     private final ShareFileMapper shareFileMapper;
     private final UserMapper userMapper;
     private final FileStorageService storageService;
+    private final ThumbnailService thumbnailService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -159,7 +163,21 @@ public class DailyShareServiceImpl implements DailyShareService {
 
     @Override
     public IPage<DailyShare> listShares(PageRequest req) {
-        Page<DailyShare> page = pageOf(req);
+        IPage<DailyShare> result = shareMapper.selectPage(pageOf(req), shareQuery(req));
+        enrich(result.getRecords());
+        return result;
+    }
+
+    @Override
+    public IPage<ShareCoverResponse> listShareCovers(PageRequest req) {
+        IPage<DailyShare> result = shareMapper.selectPage(pageOf(req), shareQuery(req));
+        Page<ShareCoverResponse> covers = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
+        covers.setRecords(assembleCovers(result.getRecords()));
+        return covers;
+    }
+
+    /** 列表通用查询条件：in.userId 精确、标题模糊，按创建时间倒序 */
+    private LambdaQueryWrapper<DailyShare> shareQuery(PageRequest req) {
         LambdaQueryWrapper<DailyShare> q = new LambdaQueryWrapper<>();
         if (req.getIn() != null) {
             if (StringUtils.hasText(req.getIn().getUserId())) {
@@ -172,9 +190,7 @@ public class DailyShareServiceImpl implements DailyShareService {
             }
         }
         q.orderByDesc(DailyShare::getCreateTime);
-        IPage<DailyShare> result = shareMapper.selectPage(page, q);
-        enrich(result.getRecords());
-        return result;
+        return q;
     }
 
     @Override
@@ -244,6 +260,10 @@ public class DailyShareServiceImpl implements DailyShareService {
                 }
                 share.setUpdateTime(LocalDateTime.now());
                 shareMapper.updateById(share);
+                // 封面已顺延，旧封面缩略图失效；updateById 默认忽略 null 字段，需显式置空
+                shareMapper.update(null, new LambdaUpdateWrapper<DailyShare>()
+                        .eq(DailyShare::getId, share.getId())
+                        .set(DailyShare::getThumbPath, null));
             }
         }
 
@@ -255,7 +275,13 @@ public class DailyShareServiceImpl implements DailyShareService {
         }
 
         fileMapper.deleteById(fileId);
-        deleteFilesAfterCommit(file.getPath() == null ? List.of() : List.of(file.getPath()));
+        // 源文件与派生缩略图对象一并提交后清理
+        List<String> cleanup = new ArrayList<>();
+        if (StringUtils.hasText(file.getPath())) {
+            cleanup.add(file.getPath());
+            cleanup.addAll(thumbnailService.derivedPaths(file.getPath()));
+        }
+        deleteFilesAfterCommit(cleanup);
     }
 
     @Override
@@ -274,7 +300,11 @@ public class DailyShareServiceImpl implements DailyShareService {
         if (!fileIds.isEmpty()) fileMapper.deleteBatchIds(fileIds);
         shareMapper.deleteById(shareId);
 
-        deleteFilesAfterCommit(files.stream().map(UploadFile::getPath).filter(StringUtils::hasText).toList());
+        // 源文件与派生缩略图对象一并提交后清理
+        List<String> paths = files.stream().map(UploadFile::getPath).filter(StringUtils::hasText).toList();
+        List<String> cleanup = new ArrayList<>(paths);
+        paths.forEach(p -> cleanup.addAll(thumbnailService.derivedPaths(p)));
+        deleteFilesAfterCommit(cleanup);
     }
 
     @Override
@@ -381,6 +411,116 @@ public class DailyShareServiceImpl implements DailyShareService {
                 }
             }
         }
+    }
+
+    /** 批量装配封面列表项：封面取 fileId 指定文件（缺失则按 sort_order 第一个），缩略图/截图按需懒生成 */
+    private List<ShareCoverResponse> assembleCovers(List<DailyShare> shares) {
+        if (shares == null || shares.isEmpty()) return List.of();
+
+        List<String> shareIds = shares.stream().map(DailyShare::getId).toList();
+        List<ShareFile> links = shareFileMapper.selectList(
+                new LambdaQueryWrapper<ShareFile>()
+                        .in(ShareFile::getShareId, shareIds)
+                        .orderByAsc(ShareFile::getSortOrder)
+                        .orderByAsc(ShareFile::getCreateTime));
+        Map<String, List<String>> fileIdsByShare = links.stream().collect(Collectors.groupingBy(
+                ShareFile::getShareId,
+                Collectors.mapping(ShareFile::getFileId, Collectors.toList())));
+
+        Set<String> allFileIds = new HashSet<>();
+        fileIdsByShare.values().forEach(allFileIds::addAll);
+        shares.stream().map(DailyShare::getFileId).filter(StringUtils::hasText).forEach(allFileIds::add);
+        Map<String, UploadFile> fileMap = allFileIds.isEmpty() ? Map.of()
+                : fileMapper.selectBatchIds(allFileIds).stream()
+                    .collect(Collectors.toMap(UploadFile::getId, Function.identity(), (a, b) -> a));
+
+        List<String> userIds = shares.stream().map(DailyShare::getUserId)
+                .filter(StringUtils::hasText).distinct().toList();
+        Map<String, User> userMap = userIds.isEmpty() ? Map.of()
+                : userMapper.selectBatchIds(userIds).stream()
+                    .collect(Collectors.toMap(User::getId, Function.identity(), (a, b) -> a));
+
+        List<String> avatarIds = userMap.values().stream()
+                .map(User::getAvatarFileId).filter(StringUtils::hasText).distinct().toList();
+        Map<String, UploadFile> avatarMap = avatarIds.isEmpty() ? Map.of()
+                : fileMapper.selectBatchIds(avatarIds).stream()
+                    .collect(Collectors.toMap(UploadFile::getId, Function.identity(), (a, b) -> a));
+
+        List<ShareCoverResponse> items = new ArrayList<>();
+        for (DailyShare share : shares) {
+            ShareCoverResponse item = new ShareCoverResponse();
+            item.setShareId(share.getId());
+            item.setTitle(share.getTitle());
+            item.setCreateTime(share.getCreateTime());
+            item.setUserId(share.getUserId());
+
+            User u = share.getUserId() == null ? null : userMap.get(share.getUserId());
+            if (u != null) {
+                item.setUserName(u.getUserName());
+                // 注意：Map.of() 不允许 null key，必须先判空
+                UploadFile av = StringUtils.hasText(u.getAvatarFileId())
+                        ? avatarMap.get(u.getAvatarFileId()) : null;
+                if (av != null) {
+                    User.ImageRef ref = new User.ImageRef();
+                    ref.setId(av.getId());
+                    ref.setUrl(storageService.publicUrl(av.getPath()));
+                    item.setAvatar(ref);
+                }
+            }
+
+            List<String> ids = fileIdsByShare.getOrDefault(share.getId(), List.of());
+            item.setFileCount(countPresent(ids, fileMap));
+            UploadFile cover = pickCover(share.getFileId(), ids, fileMap);
+            if (cover != null) {
+                item.setCoverType(cover.getFileType());
+                item.setCoverUrl(resolveCoverUrl(share, cover));
+            }
+            items.add(item);
+        }
+        return items;
+    }
+
+    /**
+     * 封面地址解析：thumb_path 已回写直接读库返回；否则懒生成并回写
+     * （只更新缩略图列，避免整实体回写覆盖并发修改）。
+     * 生成失败降级：图片回退原图 URL，视频回 null（前端按 coverType 显示占位图标）。
+     */
+    private String resolveCoverUrl(DailyShare share, UploadFile cover) {
+        boolean video = "video".equals(cover.getFileType());
+        String thumbPath = share.getThumbPath();
+        if (!StringUtils.hasText(thumbPath)) {
+            thumbPath = thumbnailService.ensureThumbnail(cover);
+            if (StringUtils.hasText(thumbPath)) {
+                share.setThumbPath(thumbPath);
+                shareMapper.update(null, new LambdaUpdateWrapper<DailyShare>()
+                        .eq(DailyShare::getId, share.getId())
+                        .set(DailyShare::getThumbPath, thumbPath));
+            }
+        }
+        return StringUtils.hasText(thumbPath)
+                ? storageService.publicUrl(thumbPath)
+                : (video ? null : storageService.publicUrl(cover.getPath()));
+    }
+
+    /** 封面文件：fileId 指定的文件优先，缺失（如封面已被删）则取排序第一个 */
+    private UploadFile pickCover(String coverFileId, List<String> orderedIds, Map<String, UploadFile> fileMap) {
+        if (StringUtils.hasText(coverFileId)) {
+            UploadFile byId = fileMap.get(coverFileId);
+            if (byId != null) return byId;
+        }
+        for (String fid : orderedIds) {
+            UploadFile f = fileMap.get(fid);
+            if (f != null) return f;
+        }
+        return null;
+    }
+
+    private int countPresent(List<String> ids, Map<String, UploadFile> fileMap) {
+        int n = 0;
+        for (String fid : ids) {
+            if (fileMap.containsKey(fid)) n++;
+        }
+        return n;
     }
 
     /** 事务提交成功后再删磁盘文件，避免回滚导致文件丢失但记录还在 */

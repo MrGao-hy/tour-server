@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.tour.server.common.Result;
 import com.tour.server.dto.request.PageRequest;
 import com.tour.server.dto.response.PageResponse;
+import com.tour.server.dto.response.ShareCoverResponse;
 import com.tour.server.entity.DailyShare;
 import com.tour.server.entity.UploadFile;
 import com.tour.server.security.LoginUser;
@@ -53,6 +54,12 @@ public class DailyShareController {
         String userId = (req.getIn() != null && req.getIn().getUserId() != null)
                 ? req.getIn().getUserId() : currentUserId();
         return Result.ok(PageResponse.of(shareService.listUserShares(userId, req)));
+    }
+
+    /** 分享封面列表（轻量分页，只返回首图缩略图 / 视频截图）：POST /api/daily/share/covers */
+    @PostMapping("/covers")
+    public Result<PageResponse<ShareCoverResponse>> covers(@RequestBody(required = false) PageRequest req) {
+        return Result.ok(PageResponse.of(shareService.listShareCovers(req == null ? new PageRequest() : req)));
     }
 
     /** 分享详情（含文件列表）：POST /api/daily/share/detail?id=xxx */
