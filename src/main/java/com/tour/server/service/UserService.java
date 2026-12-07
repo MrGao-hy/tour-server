@@ -40,8 +40,8 @@ public interface UserService {
     /** 全部用户按姓氏首字母分组（通讯录样式，只含基础展示字段） */
     List<com.tour.server.dto.response.UserLetterGroupResponse> listUsersGroupedByLetter();
 
-    /** 条件搜索（分页） */
-    IPage<User> searchUsers(User query, Integer current, Integer size);
+    /** 条件搜索（分页），orders 排序白名单同用户列表 */
+    IPage<User> searchUsers(User query, Integer current, Integer size, List<PageRequest.Order> orders);
 
     /** 设置用户角色（全量替换） */
     void setUserRoles(String userId, List<Long> roleIds);

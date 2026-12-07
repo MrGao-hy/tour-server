@@ -164,8 +164,9 @@
 ### 3.3 用户列表（分页）`POST /api/user/list`
 
 - 权限：**需认证（所有登录用户可查看）**
-- 请求体：`{ "current": 1, "size": 10 }`（默认 1 / 10）
-- 响应：`data` 为分页对象，按 `createTime` 倒序：
+- 请求体：`{ "current": 1, "size": 10, "orders": [{ "key": "age", "order": "desc" }] }`（后两项可选，默认 1 / 10）
+- 排序 `orders[].key` 白名单：`age`（按生日换算，生日为空固定排最后）、`createTime`（注册日期）；`orders[].order`：`asc` / `desc`（默认 `asc`，`age` 升序 = 年龄从小到大）。可传多项按顺序生效（多级排序）；白名单外的 key 忽略；不传 `orders` 默认按注册时间倒序。请求示例：`{ "current": 1, "size": 10, "orders": [{ "key": "age", "order": "desc" }, { "key": "createTime", "order": "asc" }] }`
+- 响应：`data` 为分页对象：
 
 ```json
 {

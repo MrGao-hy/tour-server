@@ -195,13 +195,46 @@ public class UserServiceImpl implements UserService {
         userMapper.updateById(req);
     }
 
+    /** 用户列表排序 key 白名单 -> 数据库列（key 不在白名单的直接忽略，防注入） */
+    private static final Map<String, String> USER_ORDER_COLUMNS = Map.of(
+            "age", "birth_date",
+            "createTime", "create_time");
+
     @Override
     public IPage<User> listUsers(PageRequest req) {
         Page<User> page = new Page<>(req.getCurrent(), req.getSize());
-        IPage<User> result = userMapper.selectPage(page,
-                new LambdaQueryWrapper<User>().orderByDesc(User::getCreateTime));
+        com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<User> q =
+                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
+        applyUserOrders(q, req.getOrders());
+        IPage<User> result = userMapper.selectPage(page, q);
         result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); });
         return result;
+    }
+
+    /**
+     * 应用用户列表排序（orders 按传入顺序逐个生效）：
+     * age 按生日反向换算（年龄升序 = 生日降序），生日为空固定排最后；
+     * createTime 即注册日期；白名单外的 key 忽略，全部无效或不传时默认注册时间倒序。
+     */
+    private void applyUserOrders(com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<User> q,
+                                 List<PageRequest.Order> orders) {
+        int applied = 0;
+        if (orders != null) {
+            for (PageRequest.Order order : orders) {
+                if (order == null || !StringUtils.hasText(order.getKey())) continue;
+                String column = USER_ORDER_COLUMNS.get(order.getKey());
+                if (column == null) continue;
+                boolean asc = !"desc".equalsIgnoreCase(order.getOrder());
+                if ("age".equals(order.getKey())) {
+                    q.orderByAsc("birth_date IS NULL");   // 无生日的固定排最后
+                    q.orderBy(true, !asc, column);        // 年龄升序 = 生日降序
+                } else {
+                    q.orderBy(true, asc, column);
+                }
+                applied++;
+            }
+        }
+        if (applied == 0) q.orderByDesc("create_time");
     }
 
     /** 全部用户按姓氏首字母分组（通讯录样式） */
@@ -265,22 +298,25 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
-    public IPage<User> searchUsers(User query, Integer current, Integer size) {
-        LambdaQueryWrapper<User> q = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(query.getUserName())) q.like(User::getUserName, query.getUserName());
-        if (StringUtils.hasText(query.getPhone())) q.like(User::getPhone, query.getPhone());
-        if (StringUtils.hasText(query.getEmail())) q.like(User::getEmail, query.getEmail());
-        if (StringUtils.hasText(query.getName())) q.like(User::getName, query.getName());
-        if (StringUtils.hasText(query.getSex())) q.eq(User::getSex, query.getSex());
-        if (StringUtils.hasText(query.getIdCard())) q.like(User::getIdCard, query.getIdCard());
-        if (StringUtils.hasText(query.getProvince())) q.like(User::getProvince, query.getProvince());
-        if (StringUtils.hasText(query.getConstellation())) q.like(User::getConstellation, query.getConstellation());
+    public IPage<User> searchUsers(User query, Integer current, Integer size, List<PageRequest.Order> orders) {
+        // 字符串列名构建条件，便于与 listUsers 共用 applyUserOrders 的排序白名单
+        com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<User> q =
+                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
+        if (StringUtils.hasText(query.getUserName())) q.like("user_name", query.getUserName());
+        if (StringUtils.hasText(query.getPhone())) q.like("phone", query.getPhone());
+        if (StringUtils.hasText(query.getEmail())) q.like("email", query.getEmail());
+        if (StringUtils.hasText(query.getName())) q.like("name", query.getName());
+        if (StringUtils.hasText(query.getSex())) q.eq("sex", query.getSex());
+        if (StringUtils.hasText(query.getIdCard())) q.like("id_card", query.getIdCard());
+        if (StringUtils.hasText(query.getProvince())) q.like("province", query.getProvince());
+        if (StringUtils.hasText(query.getConstellation())) q.like("constellation", query.getConstellation());
         // 出生年份：按 birth_date 的年份匹配，{0} 占位符防注入
         if (query.getBirthYear() != null) q.apply("YEAR(birth_date) = {0}", query.getBirthYear());
         Page<User> page = new Page<>(
                 current == null || current < 1 ? 1 : current,
                 size == null || size < 1 ? 10 : size);
-        IPage<User> result = userMapper.selectPage(page, q.orderByDesc(User::getCreateTime));
+        applyUserOrders(q, orders);
+        IPage<User> result = userMapper.selectPage(page, q);
         result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); });
         return result;
     }

@@ -2,12 +2,16 @@ package com.tour.server.dto.request;
 
 import lombok.Data;
 
+import java.util.List;
+
 @Data
 public class PageRequest {
     private Integer current = 1;
     private Integer size = 10;
     /** 前端搜索用的 in 条件（如 { userId: "xxx" }） */
     private InCondition in;
+    /** 排序项（可选，按传入顺序生效；key 需在接口白名单内，白名单外忽略） */
+    private List<Order> orders;
 
     @Data
     public static class InCondition {
@@ -17,5 +21,13 @@ public class PageRequest {
         private String title;
         /** 兼容前端旧字段 */
         private String shareTitle;
+    }
+
+    @Data
+    public static class Order {
+        /** 排序字段标识（各接口白名单内，如用户列表：age / createTime） */
+        private String key;
+        /** 方向：asc / desc，默认 asc */
+        private String order;
     }
 }

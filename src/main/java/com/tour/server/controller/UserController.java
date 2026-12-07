@@ -89,7 +89,7 @@ public class UserController {
     /** 条件搜索：POST /api/user/search（分页） */
     @PostMapping("/user/search")
     public Result<PageResponse<User>> search(@RequestBody UserSearchRequest req) {
-        return Result.ok(PageResponse.of(userService.searchUsers(req, req.getCurrent(), req.getSize())));
+        return Result.ok(PageResponse.of(userService.searchUsers(req, req.getCurrent(), req.getSize(), req.getOrders())));
     }
 
     /** 全部用户按姓氏首字母分组：GET /api/user/list/letter（通讯录样式） */
