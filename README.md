@@ -104,6 +104,7 @@ mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=8091"
 | 日常分享 | `POST /daily/share/upload` | 发布日常（多文件） |
 | | `POST /daily/share/all` | 全部分享分页 |
 | | `POST /daily/share/user` | 我的分享分页 |
+| | `POST /daily/share/covers` | 封面列表（首图缩略图 / 视频截图） |
 | | `POST /daily/share/detail` | 分享详情 |
 | | `GET /daily/share/files` | 分享文件列表 |
 | | `POST /daily/share/delete` / `POST /daily/share/delete/group` | 删单文件 / 删整组 |

@@ -1,6 +1,6 @@
 # tour-server 接口文档
 
-> 配套前端：`tour-pc`（React + Vite）。本文档按当前后端源码整理，覆盖全部 24 个接口。
+> 配套前端：`tour-pc`（React + Vite）。本文档按当前后端源码整理，覆盖全部 25 个接口。
 > 最近重建：2026-11-27（原文件误删后按代码重新生成，已包含导出 Excel、城市分布、登录开关、验证码图片等后续新增接口）。
 
 ---
@@ -361,33 +361,63 @@
 - `in.userId` 为空时默认查当前登录用户；`in.title` / `in.shareTitle` 为标题条件。
 - 响应：同 5.2。
 
-### 5.4 分享详情 `POST /api/daily/share/detail`
+### 5.4 分享封面列表（分页）`POST /api/daily/share/covers`
+
+- 权限：需认证
+- 请求体：同 5.2（`current` / `size` / `in.userId` / `in.title`），`in.userId` 不传查全部用户
+- 说明：轻量列表接口，每条只返回封面——封面是图片时返回**首图缩略图**，是视频时返回**视频截图**。后端 FFmpeg 解码首帧自动生成（等比缩到最长边 480px、JPEG），首次访问懒生成并缓存到 MinIO 独立的 `thumb/` 目录（对象名为 `thumb/{源对象path}`，如 `thumb/daily_share/2026-12-07/xxx.jpg`），生成成功后回写分享表 `thumb_path` 字段，后续请求直接读库返回；删除源文件或封面顺延时自动清理/置空；点开详情再调 5.5 拉全量文件。生成失败时降级：图片回退原图 URL，视频 `coverUrl` 为 null（前端按 `coverType` 显示占位图标）。
+- 响应：`data` 为分页对象，`records` 为 `ShareCoverResponse[]`：
+
+```json
+{
+  "shareId": "2125919860703444994",
+  "title": "周末爬山",
+  "coverUrl": "http://127.0.0.1:3333/file/thumb/daily_share/2026-12-07/xxx.jpg",
+  "coverType": "image",
+  "fileCount": 3,
+  "createTime": "2026-12-07 14:00:00",
+  "userId": "...",
+  "userName": "陈小明",
+  "avatar": { "id": "...", "url": "http://127.0.0.1:3333/file/avatar/2026-07-25/xxx.jpg" }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| shareId | 分享ID（详情 / 删除等接口使用） |
+| coverUrl | 封面地址（完整 URL）；视频截图生成失败时为 null |
+| coverType | 封面类型：`image` / `video` |
+| fileCount | 分享下的文件总数 |
+| createTime | 发布时间 `yyyy-MM-dd HH:mm:ss` |
+| userName / avatar | 发布人昵称 / 头像（完整 URL） |
+
+### 5.5 分享详情 `POST /api/daily/share/detail`
 
 - 权限：需认证
 - 参数：`?id=<分享ID>`
 - 响应：`data` 为 `DailyShare`（含完整 `files` 列表）。
 
-### 5.5 某分享下的文件列表 `GET /api/daily/share/files`
+### 5.6 某分享下的文件列表 `GET /api/daily/share/files`
 
 - 权限：需认证
 - 参数：`?shareId=<分享ID>`
 - 响应：`data` 为 `UploadFile[]`，按 `sort_order` 排序。
 
-### 5.6 删除单个文件 `POST /api/daily/share/delete`
+### 5.7 删除单个文件 `POST /api/daily/share/delete`
 
 - 权限：需认证（**本人或管理员**）
 - 参数：`?id=<文件ID>`
 - 说明：同时删库记录、中间表关联与 MinIO 对象；若删的是封面，自动顺延下一个文件为封面。
 - 响应：`data: null`
 
-### 5.7 删除整个分享 `POST /api/daily/share/delete/group`
+### 5.8 删除整个分享 `POST /api/daily/share/delete/group`
 
 - 权限：需认证（**本人或管理员**）
 - 参数：`?groupId=<分享ID>`
 - 说明：级联删除该分享下全部文件、关联与动态记录。
 - 响应：`data: null`
 
-### 5.8 从已上传文件创建分享 `POST /api/daily/share/create`
+### 5.9 从已上传文件创建分享 `POST /api/daily/share/create`
 
 - 权限：需认证（仅能使用本人上传的文件）
 - 请求体：`{ "fileIds": ["文件ID", ...], "title": "...", "content": "..." }`
@@ -455,7 +485,7 @@
 | source | string | 可选，业务目录（默认 `daily_share`） |
 
 - 流程：校验分片齐全 → `composeObject` 合并为 `{source}/{date}/{storedName}` → 校验总大小 → 写 `d_upload_file` → 清理临时分片
-- 响应：`data` 为 `UploadFile`（含完整 URL），同直传；拿到 `data.id` 后可调 5.8 组装分享
+- 响应：`data` 为 `UploadFile`（含完整 URL），同直传；拿到 `data.id` 后可调 5.9 组装分享
 
 #### 6.3.4 中止 `POST /api/file/upload/abort`
 
@@ -498,7 +528,7 @@
 
 ### 7.2 DailyShare（`d_daily_share`）
 
-`id`、`fileId`（封面文件ID）、`userId`、`title`、`content`、`shareUrl`（封面地址）、`createTime`、`updateTime`；
+`id`、`fileId`（封面文件ID）、`userId`、`title`、`content`、`shareUrl`（封面地址）、`thumb_path`（封面缩略图对象路径，`thumb/` 目录，懒生成后回写）、`createTime`、`updateTime`；
 非表字段：`files`、`userName`、`avatar`、`groupId`（= id）、`groupName`（= title）、`fileCount`。
 
 ### 7.3 UploadFile（`d_upload_file`）
