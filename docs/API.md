@@ -178,8 +178,10 @@
 ### 3.4 条件搜索 `POST /api/user/search`
 
 - 权限：需认证
-- 请求体：`{ "userName": "...", "phone": "...", "email": "...", "name": "..." }`，任一非空字段做 `LIKE` 模糊匹配，全不传返回全部（**不分页**）。
-- 响应：`data` 为 `User[]`（同样含 `roles`、`avatar`）。
+- 请求体：`{ "userName": "...", "phone": "...", "email": "...", "name": "...", "current": 1, "size": 10, "orders": [...] }`
+- 搜索字段：`userName` / `phone` / `email` / `name` / `idCard` / `province` / `constellation` 模糊匹配（`LIKE`），`sex` 精确匹配，`birthYear` 按生日年份精确匹配；全不传返回全部。
+- 排序：`orders` 白名单同 3.3（`age` / `createTime`），不传默认注册时间倒序。
+- 响应：`data` 为分页对象，`records` 为 `User[]`（含 `roles`、`avatar`）。
 
 ### 3.5 导出用户 Excel `GET /api/user/export`
 
