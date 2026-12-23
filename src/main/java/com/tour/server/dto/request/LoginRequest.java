@@ -14,9 +14,9 @@ public class LoginRequest {
     @NotBlank(message = "密码不能为空")
     private String password;
 
-    /** 验证码（可选，开启验证码时必填） */
+    /** 验证码值（登录必填，缺失或错误统一返回 40005，不走 @NotBlank 以保持错误码语义） */
     private String code;
 
-    /** 前端传入的 uuid，用于验证码校验 */
+    /** 验证码 id（登录必填，获取验证码接口返回的 id） */
     private String uuid;
 }

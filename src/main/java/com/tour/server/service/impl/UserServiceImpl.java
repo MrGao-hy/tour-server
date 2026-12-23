@@ -100,6 +100,10 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public LoginResponse login(LoginRequest req) {
+        // 验证码校验（强制：uuid / code 缺失或错误一律 40005，防止绕过验证码爆破密码）
+        if (!checkVerifyCode(req.getUuid(), req.getCode())) {
+            throw new BizException(ResultCode.CODE_ERROR);
+        }
         // 账号支持用户名或手机号登录
         String account = req.getUserName();
         User user = userMapper.selectOne(new LambdaQueryWrapper<User>()
@@ -111,13 +115,6 @@ public class UserServiceImpl implements UserService {
         // 禁止登录的账号直接拒绝（40007，前端会提示"账号已被禁用"）
         if (Boolean.FALSE.equals(user.getLoginEnabled())) {
             throw new BizException(ResultCode.ACCOUNT_DISABLED);
-        }
-
-        // 验证码校验（如果提供了 uuid）
-        if (StringUtils.hasText(req.getUuid())) {
-            if (!checkVerifyCode(req.getUuid(), req.getCode())) {
-                throw new BizException(ResultCode.CODE_ERROR);
-            }
         }
 
         List<String> roles = roleMapper.selectList(
