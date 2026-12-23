@@ -152,7 +152,7 @@
 
 - 权限：需认证
 - 请求体：`{ "id": "用户ID" }`；`id` 为空或省略时返回**当前登录用户**（详情页查看他人时传 id）。
-- 响应：`data` 为 `User` 对象（含 `roles`、`avatar`、`douyinId`）。
+- 响应：`data` 为 `User` 对象（含 `roles`、`tags`、`avatar`、`douyinId`）。
 
 ### 3.2 更新用户信息 `POST /api/user/editInfo`
 
@@ -180,8 +180,9 @@
 - 权限：需认证
 - 请求体：`{ "userName": "...", "phone": "...", "email": "...", "name": "...", "current": 1, "size": 10, "orders": [...] }`
 - 搜索字段：`userName` / `phone` / `email` / `name` / `idCard` / `province` / `constellation` 模糊匹配（`LIKE`），`sex` 精确匹配，`birthYear` 按生日年份精确匹配；全不传返回全部。
+- 按标签筛选：`tagId`（标签ID字符串，可与其它搜索字段叠加）；只有拥有该标签的用户参与匹配，无效 tagId 返回空页。
 - 排序：`orders` 白名单同 3.3（`age` / `createTime`），不传默认注册时间倒序。
-- 响应：`data` 为分页对象，`records` 为 `User[]`（含 `roles`、`avatar`）。
+- 响应：`data` 为分页对象，`records` 为 `User[]`（含 `roles`、`tags`、`avatar`）。
 
 ### 3.5 导出用户 Excel `GET /api/user/export`
 
@@ -263,9 +264,10 @@
 | users[].name | 展示名称（优先真实姓名，为空取用户名） |
 | users[].roles | 权限角色 value 列表（`admin` / `manager` / `vip` / `normal`） |
 | users[].signature | 个性签名 |
+| users[].tags | 标签列表（`Tag[]`，按 sortOrder 升序；无标签为 `[]`） |
 | users[].avatar | 头像 `{id, url}`，url 为后端动态拼接的完整地址，可直接渲染 |
 
-> 只返回上述 5 个字段，不含手机号、身份证等敏感信息；实现见 `SurnamePinyinUtil`（特殊姓氏映射表 + TinyPinyin 兖底）。
+> 只返回上述 6 个字段，不含手机号、身份证等敏感信息；实现见 `SurnamePinyinUtil`（特殊姓氏映射表 + TinyPinyin 兖底）。
 
 ---
 
@@ -301,13 +303,95 @@
 
 ---
 
-## 5. 日常分享模块
+## 5. 标签模块
+
+> 表结构：`d_tag`（标签）+ `d_user_tag`（用户-标签多对多中间表）；标签 `id` 为 19 位雪花 ID **字符串**（前端 JS Number 无法安全表示，防精度丢失；请求与响应均用字符串）。
+> 用户标签在用户信息 / 列表 / 搜索响应中通过非表字段 `tags` 返回（同 `roles` 的装配方式）。
+>
+> 建表语句：
+
+```sql
+CREATE TABLE `d_tag` (
+  `id`          VARCHAR(32) NOT NULL                 COMMENT '主键（19位雪花ID字符串）',
+  `name`        VARCHAR(50) NOT NULL                 COMMENT '标签名称（唯一）',
+  `color`       VARCHAR(20) NULL                     COMMENT '颜色（#RRGGBB，可空，前端展示用）',
+  `sort_order`  INT         NOT NULL DEFAULT 0       COMMENT '排序，越小越靠前',
+  `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_time` DATETIME    NULL                     COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_tag_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户标签';
+
+CREATE TABLE `d_user_tag` (
+  `id`          VARCHAR(32) NOT NULL                 COMMENT '主键（19位雪花ID字符串）',
+  `user_id`     VARCHAR(32) NOT NULL                 COMMENT '用户ID（d_users.id）',
+  `tag_id`      VARCHAR(32) NOT NULL                 COMMENT '标签ID（d_tag.id）',
+  `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '打标时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user_tag` (`user_id`, `tag_id`),
+  KEY `idx_tag_id` (`tag_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户-标签多对多关联';
+```
+
+> 已建表补列：`ALTER TABLE `d_tag` ADD COLUMN `color` VARCHAR(20) NULL COMMENT '颜色（#RRGGBB，可空，前端展示用）' AFTER `name`;`
+
+### 5.1 新增标签 `POST /api/tag/add`
+
+- 权限：**管理员**
+- 请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| name | string | 是 | 标签名称（唯一，≤50 字，重复返回 `30002`） |
+| color | string | 否 | 颜色 `#RRGGBB`（可空，前端展示用，格式不对返回 `20001`） |
+| sortOrder | number | 否 | 排序，越小越靠前（默认 0） |
+
+- 响应：`data` 为新标签对象。
+
+### 5.2 更新标签 `POST /api/tag/update`
+
+- 权限：**管理员**
+- 请求体：`{ "id": "19位标签ID", "name": "...", "color": "#409EFF", "sortOrder": 1 }`（`name` / `color` / `sortOrder` 可选，传了才更新；`color` 传空串清除颜色）
+- 响应：`data: null`；标签不存在返回 `30001`，改名重复返回 `30002`。
+
+### 5.3 删除标签 `POST /api/tag/delete`
+
+- 权限：**管理员**
+- 请求体：`{ "id": "19位标签ID" }`
+- 说明：**级联删除** `d_user_tag` 中该标签的全部用户关联。
+- 响应：`data: null`
+
+### 5.4 标签列表 `GET /api/tag/list`
+
+- 权限：需认证
+- 响应：`data` 为 `Tag[]`（按 `sortOrder`、创建时间升序）：
+
+```json
+{ "code": 0, "data": [ { "id": "1896581234567890123", "name": "摄影", "color": "#409EFF", "sortOrder": 0, "createTime": "2026-12-23 10:00:00", "updateTime": "2026-12-23 10:00:00" } ] }
+```
+
+### 5.5 设置用户标签 `POST /api/tag/user/set`
+
+- 权限：**管理员**
+- 请求体：`{ "userId": "用户ID", "tagIds": ["标签ID1", "标签ID2"] }`
+- 说明：**全量替换**（先删后插，与设置用户角色一致）；`tagIds` 为空数组或不传 = 清空该用户全部标签；含无效标签ID时整体失败（`30001`）。
+- 响应：`data: null`
+
+### 5.6 查询用户标签 `GET /api/tag/user?userId=`
+
+- 权限：需认证
+- 参数：`userId`（可选，不传默认当前登录用户）
+- 响应：`data` 为 `Tag[]`（按 `sortOrder` 升序），无标签返回 `[]`。
+
+---
+
+## 6. 日常分享模块
 
 > 数据模型：`用户 1:N 分享`，`分享 1:N 中间表 N:1 文件`。
 > 三张表：`d_daily_share`（动态主表）、`d_upload_file`（文件明细）、`d_share_file`（关联中间表，含 `sort_order`）。
 > 发布为**单事务**：动态 + 全部文件 + 关联同时成功或回滚；首个文件自动作为封面（`fileId` / `shareUrl`）。
 
-### 5.1 发布日常 `POST /api/daily/share/upload`
+### 6.1 发布日常 `POST /api/daily/share/upload`
 
 - 权限：需认证
 - 请求格式：`multipart/form-data`
@@ -345,14 +429,14 @@
 
 > `groupId` / `groupName` 为兼容前端旧字段的别名，值分别同 `id` / `title`。
 
-### 5.2 全部日常（分页）`POST /api/daily/share/all`
+### 6.2 全部日常（分页）`POST /api/daily/share/all`
 
 - 权限：需认证
 - 请求体：`{ "current": 1, "size": 10 }`（可省略，默认 1 / 10）
 - 响应：`data` 为分页对象，`records` 为 `DailyShare[]`，每条含 `files`、`userName`、`avatar`、`fileCount`。
 - 采用批量装配（一次查所有 shareId 的文件 + 发布人），避免 N+1。
 
-### 5.3 指定用户的日常（分页）`POST /api/daily/share/user`
+### 6.3 指定用户的日常（分页）`POST /api/daily/share/user`
 
 - 权限：需认证
 - 请求体：
@@ -362,12 +446,12 @@
 ```
 
 - `in.userId` 为空时默认查当前登录用户；`in.title` / `in.shareTitle` 为标题条件。
-- 响应：同 5.2。
+- 响应：同 6.2。
 
-### 5.4 分享封面列表（分页）`POST /api/daily/share/covers`
+### 6.4 分享封面列表（分页）`POST /api/daily/share/covers`
 
 - 权限：需认证
-- 请求体：同 5.2（`current` / `size` / `in.userId` / `in.title`），`in.userId` 不传查全部用户
+- 请求体：同 6.2（`current` / `size` / `in.userId` / `in.title`），`in.userId` 不传查全部用户
 - 说明：轻量列表接口，每条只返回封面——封面是图片时返回**首图缩略图**，是视频时返回**视频截图**。后端 FFmpeg 解码首帧自动生成（等比缩到最长边 480px、JPEG），首次访问懒生成并缓存到 MinIO 独立的 `thumb/` 目录（对象名为 `thumb/{源对象path}`，如 `thumb/daily_share/2026-12-07/xxx.jpg`），生成成功后回写分享表 `thumb_path` 字段，后续请求直接读库返回；删除源文件或封面顺延时自动清理/置空；点开详情再调 5.5 拉全量文件。生成失败时降级：图片回退原图 URL，视频 `coverUrl` 为 null（前端按 `coverType` 显示占位图标）。
 - 响应：`data` 为分页对象，`records` 为 `ShareCoverResponse[]`：
 
@@ -394,44 +478,44 @@
 | createTime | 发布时间 `yyyy-MM-dd HH:mm:ss` |
 | userName / avatar | 发布人昵称 / 头像（完整 URL） |
 
-### 5.5 分享详情 `POST /api/daily/share/detail`
+### 6.5 分享详情 `POST /api/daily/share/detail`
 
 - 权限：需认证
 - 参数：`?id=<分享ID>`
 - 响应：`data` 为 `DailyShare`（含完整 `files` 列表）。
 
-### 5.6 某分享下的文件列表 `GET /api/daily/share/files`
+### 6.6 某分享下的文件列表 `GET /api/daily/share/files`
 
 - 权限：需认证
 - 参数：`?shareId=<分享ID>`
 - 响应：`data` 为 `UploadFile[]`，按 `sort_order` 排序。
 
-### 5.7 删除单个文件 `POST /api/daily/share/delete`
+### 6.7 删除单个文件 `POST /api/daily/share/delete`
 
 - 权限：需认证（**本人或管理员**）
 - 参数：`?id=<文件ID>`
 - 说明：同时删库记录、中间表关联与 MinIO 对象；若删的是封面，自动顺延下一个文件为封面。
 - 响应：`data: null`
 
-### 5.8 删除整个分享 `POST /api/daily/share/delete/group`
+### 6.8 删除整个分享 `POST /api/daily/share/delete/group`
 
 - 权限：需认证（**本人或管理员**）
 - 参数：`?groupId=<分享ID>`
 - 说明：级联删除该分享下全部文件、关联与动态记录。
 - 响应：`data: null`
 
-### 5.9 从已上传文件创建分享 `POST /api/daily/share/create`
+### 6.9 从已上传文件创建分享 `POST /api/daily/share/create`
 
 - 权限：需认证（仅能使用本人上传的文件）
 - 请求体：`{ "fileIds": ["文件ID", ...], "title": "...", "content": "..." }`
 - 说明：配合分片上传使用——大文件先经 6.3 分片上传拿到文件 ID，再调本接口组装分享。`fileIds` 顺序即文件顺序，第一个作封面。
-- 响应：`data` 为 `DailyShare`（含 `files`），同 5.1。
+- 响应：`data` 为 `DailyShare`（含 `files`），同 6.1。
 
 ---
 
-## 6. 文件模块
+## 7. 文件模块
 
-### 6.1 文件访问 `GET /file/**`
+### 7.1 文件访问 `GET /file/**`
 
 - 权限：**放行**（`<img>` / `<video>` 无法携带 Authorization 头，`SecurityConfig` 用 `WebSecurityCustomizer` 完全绕过安全链）
 - 示例：`GET /file/daily_share/2026-11-27/xxx.jpg`、`GET /file/avatar/2026-07-25/1784967866308.jpg`
@@ -442,14 +526,14 @@
 > 文件 URL 由后端动态拼成**完整地址**返回（库里仍存相对路径），且统一**不带 `/api`**：`入口地址/file/path`，如 `http://127.0.0.1:3333/file/daily_share/...`。默认（`PUBLIC_BASE_URL` 留空）按每次请求的入口自动生成——从 `127.0.0.1:3333` 访问就返回 `127.0.0.1:3333` 的地址，从局域网 IP 或域名访问同理，IP/端口/域名变化均无需改配置；显式设置 `PUBLIC_BASE_URL` 则固定使用它（生产推荐，https 域名）。
 > 完整 URL 免疫 uni-app H5 的站点基路径拼接等前端环境差异，各端直接渲染透传即可，不再需要 withApiPrefix / resolveFileUrl 拼接。
 
-### 6.2 删除上传文件（通用）`POST /api/file/delete`
+### 7.2 删除上传文件（通用）`POST /api/file/delete`
 
 - 权限：需认证（**本人或管理员**）
 - 请求体：`{ "id": "文件ID", "url": "..." }`（`url` 可选，兼容旧前端）
 - 说明：若删除的是当前头像，自动清空用户的头像引用。
 - 响应：`data: null`
 
-### 6.3 分片上传（大文件）`POST /api/file/upload/*`
+### 7.3 分片上传（大文件）`POST /api/file/upload/*`
 
 > 单请求只携带一片，绕开单请求体积限制；失败只重传缺失分片；配合旧 `uploadId` 可断点续传。
 > 适用于大视频等大文件；小图仍走 3.7 / 5.1 直传。
@@ -506,9 +590,9 @@
 
 ---
 
-## 7. 数据结构
+## 8. 数据结构
 
-### 7.1 User（`d_users`）
+### 8.1 User（`d_users`）
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -520,6 +604,7 @@
 | avatarFileId | string | 头像文件ID |
 | avatar | `{id,url}` | **非表字段**，由 `avatarFileId` 装配 |
 | roles | `Role[]` | **非表字段**，角色列表 |
+| tags | `Tag[]` | **非表字段**，标签列表（标签模块） |
 | douyinId | string | 抖音号 |
 | loginEnabled | boolean | 是否允许登录 |
 | signature / birthDate / sex | string | 签名 / 生日 / 性别 |
@@ -527,18 +612,18 @@
 | province / city / counties / address | string | 地区 |
 | createTime / updateTime | datetime | 时间戳 |
 
-> 所有返回 `User` 的接口都装配 `roles` + `avatar`（列表、搜索、详情、当前用户一致）。
+> 所有返回 `User` 的接口都装配 `roles` + `tags` + `avatar`（列表、搜索、详情、当前用户一致）。
 
-### 7.2 DailyShare（`d_daily_share`）
+### 8.2 DailyShare（`d_daily_share`）
 
 `id`、`fileId`（封面文件ID）、`userId`、`title`、`content`、`shareUrl`（封面地址）、`thumb_path`（封面缩略图对象路径，`thumb/` 目录，懒生成后回写）、`createTime`、`updateTime`；
 非表字段：`files`、`userName`、`avatar`、`groupId`（= id）、`groupName`（= title）、`fileCount`。
 
-### 7.3 UploadFile（`d_upload_file`）
+### 8.3 UploadFile（`d_upload_file`）
 
 `id`、`userId`、`primaryName`、`extension`、`fileType`（image/video…）、`sizeBytes`、`sizeText`、`path`、`fileName`、`url`、`createTime`、`updateTime`；非表字段 `success`、`message`（上传结果）。
 
-### 7.4 表关系
+### 8.4 表关系
 
 | 表 | 说明 |
 |---|---|
@@ -547,10 +632,11 @@
 | `d_upload_file` | 上传文件记录 |
 | `d_share_file` | 分享-文件关联中间表（`share_id` / `file_id` / `sort_order`） |
 | `d_role` / `d_user_role` | 角色 / 用户角色关联 |
+| `d_tag` / `d_user_tag` | 用户标签 / 用户标签关联（多对多） |
 
 ---
 
-## 8. 启动与联调
+## 9. 启动与联调
 
 ```bash
 # 环境变量（均有默认值，生产环境务必替换）
@@ -570,7 +656,7 @@ mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=8091"  # 换端�
 - 前端：`tour-pc` 的 `vite.config.ts` 将 `/api` → `http://127.0.0.1:8090` 并剥离 `/api`；**文件访问另配 `/file` → `http://127.0.0.1:8090` 原样转发（不重写路径）**；生产 nginx 同理：`/api` 剥离转发（`proxy_pass` 结尾带斜杠）+ `/file` 原样转发（结尾不带斜杠）；地图 GeoJSON 走 `/api/aliyun` 代理。
 - 换端口时**只需改 Vite 的 proxy target**，接口路径本身不变。
 
-## 9. 注意事项
+## 10. 注意事项
 
 - 密码算法必须与旧系统一致（`MD5(salt + pwd + salt)` × 3 转大写），否则存量用户无法登录。
 - 验证码为单机内存缓存，多实例部署需换 Redis。

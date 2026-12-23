@@ -116,6 +116,9 @@ mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=8091"
 | | `GET /user/city/count` | 城市分布统计 |
 | | `GET /role/list` / `POST /userRole/set/limit` | 角色列表 / 设置用户权限 |
 | | `POST /user/login/status` | 启用 / 禁用用户登录（仅管理员） |
+| 标签 | `POST /tag/add` / `POST /tag/update` / `POST /tag/delete` | 标签增删改（仅管理员） |
+| | `GET /tag/list` | 标签列表 |
+| | `POST /tag/user/set` / `GET /tag/user` | 给用户设置 / 查询标签（多对多） |
 
 ## 项目结构
 
