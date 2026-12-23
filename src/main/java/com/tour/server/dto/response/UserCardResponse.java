@@ -20,6 +20,9 @@ public class UserCardResponse {
     /** 个性签名 */
     private String signature;
 
+    /** 标签列表（标签模块，按 sortOrder 升序；无标签为空数组） */
+    private List<com.tour.server.entity.Tag> tags;
+
     /** 头像（后端动态拼接的完整 URL） */
     private User.ImageRef avatar;
 }

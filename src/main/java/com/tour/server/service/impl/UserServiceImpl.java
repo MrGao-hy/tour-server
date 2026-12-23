@@ -10,13 +10,16 @@ import com.tour.server.dto.response.LoginResponse;
 import com.tour.server.dto.response.UserCardResponse;
 import com.tour.server.dto.response.UserLetterGroupResponse;
 import com.tour.server.entity.Role;
+import com.tour.server.entity.Tag;
 import com.tour.server.entity.User;
 import com.tour.server.entity.UserRole;
+import com.tour.server.entity.UserTag;
 import com.tour.server.entity.UploadFile;
 import com.tour.server.mapper.*;
 import com.tour.server.security.LoginUser;
 import com.tour.server.security.JwtUtil;
 import com.tour.server.service.FileStorageService;
+import com.tour.server.service.TagService;
 import com.tour.server.service.UserService;
 import com.tour.server.utils.SurnamePinyinUtil;
 import lombok.RequiredArgsConstructor;
@@ -41,9 +44,11 @@ public class UserServiceImpl implements UserService {
     private final UserMapper userMapper;
     private final RoleMapper roleMapper;
     private final UserRoleMapper userRoleMapper;
+    private final UserTagMapper userTagMapper;
     private final UploadFileMapper uploadFileMapper;
     private final JwtUtil jwtUtil;
     private final FileStorageService fileStorageService;
+    private final TagService tagService;
 
     /** 验证码缓存（单机内存；生产可换 Redis） */
     private static final Map<String, CachedCode> CODE_CACHE = new ConcurrentHashMap<>();
@@ -172,6 +177,7 @@ public class UserServiceImpl implements UserService {
         if (user == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
         fillRoles(user);
         fillAvatar(user);
+        fillTags(user);
         return user;
     }
 
@@ -204,7 +210,7 @@ public class UserServiceImpl implements UserService {
                 new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
         applyUserOrders(q, req.getOrders());
         IPage<User> result = userMapper.selectPage(page, q);
-        result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); });
+        result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); fillTags(u); });
         return result;
     }
 
@@ -256,6 +262,17 @@ public class UserServiceImpl implements UserService {
                 : uploadFileMapper.selectBatchIds(avatarIds).stream()
                     .collect(Collectors.toMap(UploadFile::getId, f -> f));
 
+        // 批量查用户-标签关联与标签，避免逐用户 N+1
+        List<UserTag> allUserTags = userTagMapper.selectList(null);
+        Map<String, List<String>> userIdTagIds = new HashMap<>();
+        Set<String> allTagIds = new HashSet<>();
+        for (UserTag ut : allUserTags) {
+            userIdTagIds.computeIfAbsent(ut.getUserId(), k -> new ArrayList<>()).add(ut.getTagId());
+            allTagIds.add(ut.getTagId());
+        }
+        Map<String, Tag> tagMap = tagService.listTagsByIds(allTagIds).stream()
+                .collect(Collectors.toMap(Tag::getId, t -> t));
+
         // 组装卡片并按姓氏首字母分组
         Map<String, List<UserCardResponse>> grouped = new HashMap<>();
         for (User u : users) {
@@ -266,6 +283,10 @@ public class UserServiceImpl implements UserService {
             card.setSignature(u.getSignature());
             card.setRoles(userIdRoleIds.getOrDefault(u.getId(), List.of()).stream()
                     .map(roleValues::get).filter(Objects::nonNull).toList());
+            card.setTags(userIdTagIds.getOrDefault(u.getId(), List.of()).stream()
+                    .map(tagMap::get).filter(Objects::nonNull)
+                    .sorted(Comparator.comparing(Tag::getSortOrder).thenComparing(Tag::getCreateTime))
+                    .toList());
             if (StringUtils.hasText(u.getAvatarFileId())) {
                 UploadFile f = avatarFiles.get(u.getAvatarFileId());
                 if (f != null) {
@@ -309,12 +330,23 @@ public class UserServiceImpl implements UserService {
         if (StringUtils.hasText(query.getConstellation())) q.like("constellation", query.getConstellation());
         // 出生年份：按 birth_date 的年份匹配，{0} 占位符防注入
         if (query.getBirthYear() != null) q.apply("YEAR(birth_date) = {0}", query.getBirthYear());
+        // 按标签筛选：先取拥有该标签的用户ID集合，无匹配直接返回空页
+        if (StringUtils.hasText(query.getTagId())) {
+            List<String> tagUserIds = userTagMapper.selectList(new LambdaQueryWrapper<UserTag>()
+                            .eq(UserTag::getTagId, query.getTagId()))
+                    .stream().map(UserTag::getUserId).toList();
+            if (tagUserIds.isEmpty()) {
+                return new Page<>(current == null || current < 1 ? 1 : current,
+                        size == null || size < 1 ? 10 : size);
+            }
+            q.in("id", tagUserIds);
+        }
         Page<User> page = new Page<>(
                 current == null || current < 1 ? 1 : current,
                 size == null || size < 1 ? 10 : size);
         applyUserOrders(q, orders);
         IPage<User> result = userMapper.selectPage(page, q);
-        result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); });
+        result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); fillTags(u); });
         return result;
     }
 
@@ -373,6 +405,10 @@ public class UserServiceImpl implements UserService {
             ref.setUrl(fileStorageService.publicUrl(f.getPath()));
             user.setAvatar(ref);
         }
+    }
+
+    private void fillTags(User user) {
+        user.setTags(tagService.listUserTags(user.getId()));
     }
 
     @Override

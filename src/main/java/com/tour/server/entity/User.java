@@ -55,6 +55,10 @@ public class User {
     @TableField(exist = false)
     private List<Role> roles;
 
+    /** 非表字段：标签列表 */
+    @TableField(exist = false)
+    private List<Tag> tags;
+
     /** 非表字段：头像地址 */
     @TableField(exist = false)
     private ImageRef avatar;
@@ -62,6 +66,10 @@ public class User {
     /** 非表字段：搜索用出生年份（按 birthDate 的年份匹配） */
     @TableField(exist = false)
     private Integer birthYear;
+
+    /** 非表字段：搜索用标签筛选（拥有该标签的用户才参与匹配） */
+    @TableField(exist = false)
+    private String tagId;
 
     @Data
     public static class ImageRef {
