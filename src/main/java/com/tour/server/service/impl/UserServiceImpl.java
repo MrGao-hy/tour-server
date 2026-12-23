@@ -415,15 +415,16 @@ public class UserServiceImpl implements UserService {
     public byte[] exportUsersExcel() {
         List<User> users = userMapper.selectList(null);
 
-        // 表头：列名 -> 字段 key（与旧系统导出字段保持一致）
+        // 表头：列名 -> 字段 key
         Map<String, String> headers = com.tour.server.utils.ExcelExporter.headers(
+                "用户ID", "id",
                 "名称", "userName",
                 "身份证号", "idCard",
                 "手机号", "phone",
+                "备用手机号", "phoneBackup",
+                "抖音号", "douyinId",
                 "邮箱", "email",
-                "签名", "signature",
                 "生日", "birthDate",
-                "头像id", "avatarFileId",
                 "真实名称", "name",
                 "性别", "sex",
                 "学校", "school",
@@ -434,15 +435,19 @@ public class UserServiceImpl implements UserService {
                 "省", "province",
                 "市", "city",
                 "县/区", "counties",
-                "注册时间", "createTime"
+                "注册时间", "createTime",
+                "签名", "signature"
         );
 
         List<Map<String, Object>> rows = new ArrayList<>();
         for (User u : users) {
             Map<String, Object> row = new HashMap<>();
+            row.put("id", u.getId());
             row.put("userName", u.getUserName());
             row.put("idCard", u.getIdCard());
             row.put("phone", u.getPhone());
+            row.put("phoneBackup", u.getPhoneBackup());
+            row.put("douyinId", u.getDouyinId());
             row.put("email", u.getEmail());
             row.put("signature", u.getSignature());
             row.put("birthDate", u.getBirthDate());
@@ -466,8 +471,8 @@ public class UserServiceImpl implements UserService {
     private String judgeSex(String sex) {
         if (sex == null) return "未知";
         return switch (sex) {
-            case "0" -> "女生";
-            case "1" -> "男生";
+            case "0" -> "女";
+            case "1" -> "男";
             case "-1" -> "保密";
             default -> "未知";
         };

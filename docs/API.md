@@ -191,8 +191,8 @@
 - 响应：**二进制流**，非 `Result` 包装
   - `Content-Type: application/vnd.ms-excel;charset=UTF-8`
   - `Content-Disposition: attachment;filename=<URL 编码的「用户数据.xls」>`
-  - POI HSSFWorkbook 生成的 `.xls`，18 列：名称、身份证号、手机号、邮箱、签名、生日、头像id、真实名称、性别、学校、学历、专业、星座、地址、省、市、县/区、注册时间
-  - 性别会转为「女生/男生/保密/未知」；**不含 password、salt**
+  - POI HSSFWorkbook 生成的 `.xls`，21 列：用户ID、名称、身份证号、手机号、备用手机号、抖音号、邮箱、签名、生日、头像id、真实名称、性别、学校、学历、专业、星座、地址、省、市、县/区、注册时间
+  - 性别会转为「女/男/保密/未知」；用户ID 为 19 位雪花ID字符串；**不含 password、salt**
 - 前端需用 `responseType: 'blob'` 单独请求，不能走通用拦截器（否则会被当 JSON 解包）。
 
 ### 3.6 用户地域分布 `GET /api/user/city/count`
