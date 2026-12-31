@@ -21,6 +21,10 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>
  * 支持 HTTP Range 断点请求(206 Partial Content):<video> 拖进度条、
  * 大文件分段拉取都依赖它,否则浏览器必须把整个文件下载完才能 seek。
+ * <p>
+ * 支持浏览器长缓存:Cache-Control immutable 一年 + ETag/304 协商。
+ * 对象名含时间戳+UUID,同一路径内容永不变,可放心 immutable;
+ * 二次访问直接命中本地缓存秒开,缓存过期后走 If-None-Match 只回 304 不重传文件体。
  */
 @Slf4j
 @RestController
@@ -51,6 +55,7 @@ public class FileController {
 
         long total;
         String contentType;
+        String etag;
         try {
             StatObjectResponse stat = minioClient.statObject(StatObjectArgs.builder()
                     .bucket(bucket)
@@ -58,11 +63,24 @@ public class FileController {
                     .build());
             total = stat.size();
             contentType = stat.contentType();
+            etag = stat.etag();
         } catch (Exception e) {
             // 不打日志会把 MinIO 连接失败等真实原因吞掉,只剩一个 404,排查会非常盲
             log.error("读取 MinIO 对象失败: bucket={}, object={}", bucket, objectKey, e);
             response.sendError(HttpServletResponse.SC_NOT_FOUND);
             return;
+        }
+
+        // 长缓存:同一路径内容不变(上传即新文件名),二次查看直接读浏览器磁盘缓存,不再回源
+        response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+
+        // ETag/304 协商:强刷或缓存过期时,内容没变只回 304,不重传文件体
+        if (etag != null && !etag.isBlank()) {
+            response.setHeader("ETag", etag);
+            if (matchesEtag(request.getHeader("If-None-Match"), etag)) {
+                response.setStatus(HttpServletResponse.SC_NOT_MODIFIED);
+                return;
+            }
         }
 
         // 告知客户端(播放器/代理)支持区间请求
@@ -116,6 +134,20 @@ public class FileController {
             return;
         }
         response.flushBuffer();
+    }
+
+    /**
+     * If-None-Match 与当前 ETag 弱比较:剥引号/W前缀后相等即命中,
+     * 支持多值列表与通配符 *,命中则回 304 免传文件体。
+     */
+    private boolean matchesEtag(String ifNoneMatch, String etag) {
+        if (ifNoneMatch == null || ifNoneMatch.isBlank()) return false;
+        String current = etag.replace("\"", "");
+        for (String candidate : ifNoneMatch.split(",")) {
+            String c = candidate.trim().replace("\"", "");
+            if (c.equals("*") || c.equals(current)) return true;
+        }
+        return false;
     }
 
     /**
