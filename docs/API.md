@@ -153,6 +153,7 @@
 - 权限：需认证
 - 请求体：`{ "id": "用户ID" }`；`id` 为空或省略时返回**当前登录用户**（详情页查看他人时传 id）。
 - 响应：`data` 为 `User` 对象（含 `roles`、`tags`、`avatar`、`douyinId`）。
+- 敏感信息：查看**自己**或当前登录用户具有 `admin`/`manager` 角色时返回完整 `idCard`/`phone`/`phoneBackup`；其余情况脱敏——身份证保留前 6 后 4（`320102********1234`），手机号/备用手机号保留前 3 后 4（`138****5678`）。
 
 ### 3.2 更新用户信息 `POST /api/user/editInfo`
 
@@ -175,6 +176,8 @@
 }
 ```
 
+- 敏感信息：`admin`/`manager` 返回完整身份证/手机号；其余登录用户 `records[]` 中 `idCard`/`phone`/`phoneBackup` 一律脱敏（规则同 3.1）。
+
 ### 3.4 条件搜索 `POST /api/user/search`
 
 - 权限：需认证
@@ -182,7 +185,7 @@
 - 搜索字段：`userName` / `phone` / `email` / `name` / `idCard` / `province` / `constellation` 模糊匹配（`LIKE`），`sex` 精确匹配，`birthYear` 按生日年份精确匹配；全不传返回全部。
 - 按标签筛选：`tagId`（标签ID字符串，可与其它搜索字段叠加）；只有拥有该标签的用户参与匹配，无效 tagId 返回空页。
 - 排序：`orders` 白名单同 3.3（`age` / `createTime`），不传默认注册时间倒序。
-- 响应：`data` 为分页对象，`records` 为 `User[]`（含 `roles`、`tags`、`avatar`）。
+- 响应：`data` 为分页对象，`records` 为 `User[]`（含 `roles`、`tags`、`avatar`）；非 `admin`/`manager` 返回的 `idCard`/`phone`/`phoneBackup` 一律脱敏（规则同 3.1）。
 
 ### 3.5 导出用户 Excel `GET /api/user/export`
 

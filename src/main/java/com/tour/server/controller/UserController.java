@@ -13,6 +13,7 @@ import com.tour.server.mapper.RoleMapper;
 import com.tour.server.security.LoginUser;
 import com.tour.server.service.DailyShareService;
 import com.tour.server.service.UserService;
+import com.tour.server.utils.SensitiveMaskUtil;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -65,12 +66,17 @@ public class UserController {
 
     // ---------- 用户信息 ----------
 
-    /** 用户信息：POST /api/user/info */
+    /** 用户信息：POST /api/user/info（查看他人时身份证/手机号脱敏，admin/manager 除外） */
     @PostMapping("/user/info")
     public Result<User> userInfo(@RequestBody(required = false) UserIdVo vo) {
         String id = (vo != null && vo.getId() != null && !vo.getId().isBlank())
                 ? vo.getId() : currentUserId();
-        return Result.ok(userService.getUserInfo(id));
+        User user = userService.getUserInfo(id);
+        // 查看自己或 admin/manager 可见完整敏感信息，其余一律脱敏
+        if (!user.getId().equals(currentUserId()) && !canViewFullInfo()) {
+            SensitiveMaskUtil.maskUser(user);
+        }
+        return Result.ok(user);
     }
 
     /** 更新用户信息：POST /api/user/editInfo（白名单字段，可传 null 表示不更新） */
@@ -80,16 +86,20 @@ public class UserController {
         return Result.ok();
     }
 
-    /** 用户列表：POST /api/user/list （所有登录用户可查看） */
+    /** 用户列表：POST /api/user/list （所有登录用户可查看；非 admin/manager 返回的身份证/手机号脱敏） */
     @PostMapping("/user/list")
     public Result<PageResponse<User>> userList(@RequestBody PageRequest req) {
-        return Result.ok(PageResponse.of(userService.listUsers(req)));
+        IPage<User> page = userService.listUsers(req);
+        if (!canViewFullInfo()) page.getRecords().forEach(SensitiveMaskUtil::maskUser);
+        return Result.ok(PageResponse.of(page));
     }
 
-    /** 条件搜索：POST /api/user/search（分页） */
+    /** 条件搜索：POST /api/user/search（分页；非 admin/manager 返回的身份证/手机号脱敏） */
     @PostMapping("/user/search")
     public Result<PageResponse<User>> search(@RequestBody UserSearchRequest req) {
-        return Result.ok(PageResponse.of(userService.searchUsers(req, req.getCurrent(), req.getSize(), req.getOrders())));
+        IPage<User> page = userService.searchUsers(req, req.getCurrent(), req.getSize(), req.getOrders());
+        if (!canViewFullInfo()) page.getRecords().forEach(SensitiveMaskUtil::maskUser);
+        return Result.ok(PageResponse.of(page));
     }
 
     /** 全部用户按姓氏首字母分组：GET /api/user/list/letter（通讯录样式） */
@@ -164,6 +174,12 @@ public class UserController {
 
     private String currentUserId() {
         return currentLoginUser().getUserId();
+    }
+
+    /** admin/manager 可见完整敏感信息（身份证、手机号） */
+    private boolean canViewFullInfo() {
+        LoginUser lu = currentLoginUser();
+        return lu.hasRole("admin") || lu.hasRole("manager");
     }
 
     private LoginUser currentLoginUser() {
