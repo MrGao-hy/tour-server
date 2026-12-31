@@ -73,10 +73,10 @@ public class UserController {
         return Result.ok(userService.getUserInfo(id));
     }
 
-    /** 更新用户信息：POST /api/user/editInfo */
+    /** 更新用户信息：POST /api/user/editInfo（白名单字段，可传 null 表示不更新） */
     @PostMapping("/user/editInfo")
-    public Result<Void> editInfo(@RequestBody User user) {
-        userService.updateUserInfo(currentUserId(), user);
+    public Result<Void> editInfo(@RequestBody UpdateProfileRequest req) {
+        userService.updateUserInfo(currentUserId(), req);
         return Result.ok();
     }
 
@@ -98,8 +98,9 @@ public class UserController {
         return Result.ok(userService.listUsersGroupedByLetter());
     }
 
-    /** 导出用户数据 Excel：GET /api/user/export */
+    /** 导出用户数据 Excel：GET /api/user/export（含身份证/手机号等敏感 PII，仅 admin/manager） */
     @GetMapping("/user/export")
+    @PreAuthorize("hasAnyAuthority('admin','manager')")
     public void exportUsers(HttpServletResponse response) throws IOException {
         byte[] data = userService.exportUsersExcel();
         String fileName = URLEncoder.encode("用户数据.xls", StandardCharsets.UTF_8);

@@ -5,6 +5,7 @@ import com.tour.server.common.ResultCode;
 import com.tour.server.security.JwtAuthenticationFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -18,6 +19,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.util.Arrays;
 import java.util.List;
 
 @Configuration
@@ -28,6 +30,14 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtFilter;
     private final ObjectMapper objectMapper;
+
+    /**
+     * 允许的跨域来源，逗号分隔（见 application.yml cors.allowed-origins）。
+     * 未配置：放行任意源但不允许凭据（token 走 Authorization 头，本就不依赖 cookie）；
+     * 配置具体列表：收紧为白名单并允许凭据。
+     */
+    @Value("${cors.allowed-origins:}")
+    private String allowedOrigins;
 
     /**
      * 图片/视频文件读取请求完全绕过安全链：<img>/<video> 标签无法携带 Authorization 头，
@@ -78,10 +88,18 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOriginPatterns(List.of("*"));
+        if (allowedOrigins == null || allowedOrigins.isBlank()) {
+            // 未配置具体来源：任意源可访问但不携带凭据
+            config.setAllowedOriginPatterns(List.of("*"));
+            config.setAllowCredentials(false);
+        } else {
+            // 白名单模式：仅列表内来源可访问，且允许凭据
+            config.setAllowedOrigins(Arrays.stream(allowedOrigins.split(","))
+                    .map(String::trim).filter(s -> !s.isEmpty()).toList());
+            config.setAllowCredentials(true);
+        }
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
-        config.setAllowCredentials(true);
         config.setMaxAge(3600L);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", config);

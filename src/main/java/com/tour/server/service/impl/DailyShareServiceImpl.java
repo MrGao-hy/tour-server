@@ -539,9 +539,8 @@ public class DailyShareServiceImpl implements DailyShareService {
     }
 
     private Page<DailyShare> pageOf(PageRequest req) {
-        int current = req.getCurrent() == null || req.getCurrent() < 1 ? 1 : req.getCurrent();
-        int size = req.getSize() == null || req.getSize() < 1 ? 10 : req.getSize();
-        return new Page<>(current, size);
+        // safeCurrent/safeSize 兑底非法值并 clamp 分页大小上限，防 size 传大值全表拉取
+        return new Page<>(req.safeCurrent(), req.safeSize());
     }
 
     private void checkOwner(String ownerId, String userId, boolean admin) {

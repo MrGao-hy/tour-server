@@ -74,6 +74,12 @@
             <version>${hutool.version}</version>
         </dependency>
 
+        <!-- 本地缓存（验证码等）：TTL + 容量上限自动淘汰，版本由 Spring Boot BOM 管理 -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+
         <!-- 拼音库：用户列表按姓氏首字母分组；特殊姓氏读音由 SurnamePinyinUtil 映射表修正 -->
         <dependency>
             <groupId>com.belerweb</groupId>

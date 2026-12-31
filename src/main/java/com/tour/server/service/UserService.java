@@ -5,6 +5,7 @@ import com.tour.server.dto.request.ChangePasswordRequest;
 import com.tour.server.dto.request.LoginRequest;
 import com.tour.server.dto.request.PageRequest;
 import com.tour.server.dto.request.RegisterRequest;
+import com.tour.server.dto.request.UpdateProfileRequest;
 import com.tour.server.dto.response.LoginResponse;
 import com.tour.server.entity.User;
 
@@ -31,8 +32,8 @@ public interface UserService {
     /** 用户信息（含角色、头像） */
     User getUserInfo(String userId);
 
-    /** 更新用户信息 */
-    void updateUserInfo(String userId, User user);
+    /** 更新用户信息（白名单字段，null 表示不更新） */
+    void updateUserInfo(String userId, UpdateProfileRequest req);
 
     /** 分页用户列表 */
     IPage<User> listUsers(PageRequest req);

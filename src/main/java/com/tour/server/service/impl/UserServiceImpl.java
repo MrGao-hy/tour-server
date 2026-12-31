@@ -21,6 +21,8 @@ import com.tour.server.security.JwtUtil;
 import com.tour.server.service.FileStorageService;
 import com.tour.server.service.TagService;
 import com.tour.server.service.UserService;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.tour.server.utils.SurnamePinyinUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,10 +32,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -50,16 +52,14 @@ public class UserServiceImpl implements UserService {
     private final FileStorageService fileStorageService;
     private final TagService tagService;
 
-    /** 验证码缓存（单机内存；生产可换 Redis） */
-    private static final Map<String, CachedCode> CODE_CACHE = new ConcurrentHashMap<>();
-    private static final long CODE_TTL_MS = 5 * 60 * 1000;
-
-    private static class CachedCode {
-        final String code;
-        final long expireAt;
-        CachedCode(String code, long expireAt) { this.code = code; this.expireAt = expireAt; }
-        boolean valid() { return System.currentTimeMillis() < expireAt; }
-    }
+    /**
+     * 验证码缓存（单机内存；生产可换 Redis）：5 分钟过期 + 容量上限。
+     * 该接口免认证，无界缓存可被恶意请求撑爆内存，Caffeine 负责过期清理与容量淘汰。
+     */
+    private static final Cache<String, String> CODE_CACHE = Caffeine.newBuilder()
+            .expireAfterWrite(Duration.ofMinutes(5))
+            .maximumSize(10_000)
+            .build();
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -139,7 +139,7 @@ public class UserServiceImpl implements UserService {
         String code = captcha.getCode();
         // Hutool 5.8 的 getImageBase64Data() 已包含 data:image/png;base64, 前缀
         String image = captcha.getImageBase64Data();
-        CODE_CACHE.put(id, new CachedCode(code, System.currentTimeMillis() + CODE_TTL_MS));
+        CODE_CACHE.put(id, code);
         log.info("验证码 id={} code={}", id, code);
         return new com.tour.server.dto.response.VerifyCodeResponse(id, image);
     }
@@ -147,13 +147,10 @@ public class UserServiceImpl implements UserService {
     @Override
     public boolean checkVerifyCode(String uuid, String code) {
         if (!StringUtils.hasText(uuid) || !StringUtils.hasText(code)) return false;
-        CachedCode cached = CODE_CACHE.get(uuid);
-        if (cached == null || !cached.valid()) {
-            CODE_CACHE.remove(uuid);
-            return false;
-        }
-        if (cached.code.equalsIgnoreCase(code)) {
-            CODE_CACHE.remove(uuid);
+        String cached = CODE_CACHE.getIfPresent(uuid);
+        if (cached == null) return false;
+        if (cached.equalsIgnoreCase(code)) {
+            CODE_CACHE.invalidate(uuid);
             return true;
         }
         return false;
@@ -183,19 +180,18 @@ public class UserServiceImpl implements UserService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void updateUserInfo(String userId, User req) {
-        User user = userMapper.selectById(userId);
-        if (user == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
+    public void updateUserInfo(String userId, UpdateProfileRequest req) {
+        if (userMapper.selectById(userId) == null) throw new BizException(ResultCode.NOT_FOUND, "用户不存在");
 
-        // 敏感字段不允许通过此接口修改
-        req.setId(userId);
-        req.setPassword(null);
-        req.setSalt(null);
-        req.setUserName(null);
-        req.setLoginEnabled(null); // 登录状态只能由管理员通过设置接口修改
-        req.setCreateTime(null);
-        req.setUpdateTime(LocalDateTime.now());
-        userMapper.updateById(req);
+        // DTO 白名单字段复制：凭据/登录态/avatarFileId 不在白名单，天然无法通过此接口篡改
+        User patch = new User();
+        BeanUtils.copyProperties(req, patch); // birthDate String->LocalDate 类型不符自动跳过
+        if (StringUtils.hasText(req.getBirthDate())) {
+            try { patch.setBirthDate(LocalDate.parse(req.getBirthDate())); } catch (Exception ignored) {}
+        }
+        patch.setId(userId);
+        patch.setUpdateTime(LocalDateTime.now());
+        userMapper.updateById(patch); // null 字段不更新，保持原部分更新语义
     }
 
     /** 用户列表排序 key 白名单 -> 数据库列（key 不在白名单的直接忽略，防注入） */
@@ -205,7 +201,7 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public IPage<User> listUsers(PageRequest req) {
-        Page<User> page = new Page<>(req.getCurrent(), req.getSize());
+        Page<User> page = new Page<>(req.safeCurrent(), req.safeSize());
         com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<User> q =
                 new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
         applyUserOrders(q, req.getOrders());
@@ -317,6 +313,8 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public IPage<User> searchUsers(User query, Integer current, Integer size, List<PageRequest.Order> orders) {
+        int cur = current == null || current < 1 ? 1 : current;
+        int sz = size == null || size < 1 ? 10 : Math.min(size, PageRequest.MAX_PAGE_SIZE);
         // 字符串列名构建条件，便于与 listUsers 共用 applyUserOrders 的排序白名单
         com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<User> q =
                 new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
@@ -336,14 +334,11 @@ public class UserServiceImpl implements UserService {
                             .eq(UserTag::getTagId, query.getTagId()))
                     .stream().map(UserTag::getUserId).toList();
             if (tagUserIds.isEmpty()) {
-                return new Page<>(current == null || current < 1 ? 1 : current,
-                        size == null || size < 1 ? 10 : size);
+                return new Page<>(cur, sz);
             }
             q.in("id", tagUserIds);
         }
-        Page<User> page = new Page<>(
-                current == null || current < 1 ? 1 : current,
-                size == null || size < 1 ? 10 : size);
+        Page<User> page = new Page<>(cur, sz);
         applyUserOrders(q, orders);
         IPage<User> result = userMapper.selectPage(page, q);
         result.getRecords().forEach(u -> { fillRoles(u); fillAvatar(u); fillTags(u); });
