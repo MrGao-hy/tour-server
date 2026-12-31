@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import lombok.Data;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -31,6 +32,8 @@ public class User {
     private String phoneBackup;
     private String email;
     private String signature;
+    /** 生日；详情接口按需求只返回年龄，置 null 后序列化时该字段不输出 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private LocalDate birthDate;
     private String sex;
     private String school;
@@ -62,6 +65,10 @@ public class User {
     /** 非表字段：头像地址 */
     @TableField(exist = false)
     private ImageRef avatar;
+
+    /** 非表字段：年龄（按 birthDate 换算的周岁，生日为空为 null） */
+    @TableField(exist = false)
+    private Integer age;
 
     /** 非表字段：搜索用出生年份（按 birthDate 的年份匹配） */
     @TableField(exist = false)

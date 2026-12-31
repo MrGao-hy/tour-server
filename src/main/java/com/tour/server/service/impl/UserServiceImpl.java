@@ -35,6 +35,7 @@ import org.springframework.util.StringUtils;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Period;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -175,6 +176,7 @@ public class UserServiceImpl implements UserService {
         fillRoles(user);
         fillAvatar(user);
         fillTags(user);
+        fillAge(user);
         return user;
     }
 
@@ -404,6 +406,12 @@ public class UserServiceImpl implements UserService {
 
     private void fillTags(User user) {
         user.setTags(tagService.listUserTags(user.getId()));
+    }
+
+    /** 年龄按生日换算为周岁；生日为空时为 null（与用户列表 age 排序同为生日换算口径） */
+    private void fillAge(User user) {
+        if (user.getBirthDate() == null) return;
+        user.setAge(Period.between(user.getBirthDate(), LocalDate.now()).getYears());
     }
 
     @Override
