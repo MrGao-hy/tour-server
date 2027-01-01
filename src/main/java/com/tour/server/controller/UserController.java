@@ -66,7 +66,7 @@ public class UserController {
 
     // ---------- 用户信息 ----------
 
-    /** 用户信息：POST /api/user/info（查看他人时身份证/手机号脱敏，admin/manager 除外；生日换算为年龄返回） */
+    /** 用户信息：POST /api/user/info（查看他人时身份证/手机号脱敏，admin/manager 除外；返回生日及换算年龄） */
     @PostMapping("/user/info")
     public Result<User> userInfo(@RequestBody(required = false) UserIdVo vo) {
         String id = (vo != null && vo.getId() != null && !vo.getId().isBlank())
@@ -76,8 +76,6 @@ public class UserController {
         if (!user.getId().equals(currentUserId()) && !canViewFullInfo()) {
             SensitiveMaskUtil.maskUser(user);
         }
-        // 详情只返回年龄不返回生日（age 由 getUserInfo 按 birthDate 换算；birthDate 为 null 时序列化不输出）
-        user.setBirthDate(null);
         return Result.ok(user);
     }
 
